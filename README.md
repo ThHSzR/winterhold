@@ -641,7 +641,7 @@ Se o teste retornar **SMTP `535`**, o servidor respondeu à tentativa de autenti
 
 ### 12.4. WhatsApp integrado: funcionamento
 
-O APK ARM64 inclui **Node 24.18.0** e **Baileys 6.7.24**, com dependências fixadas em lockfiles. O build prepara dez arquivos ELF e empacota os módulos JavaScript, certificados CA e avisos de licenças.
+O APK ARM64 inclui **Node 24.18.0** e **Baileys 7.0.2**, com dependências fixadas em lockfiles. O build prepara dez arquivos ELF e empacota os módulos JavaScript, certificados CA e avisos de licenças.
 
 Ao iniciar a central, o APK:
 
@@ -1224,7 +1224,7 @@ O simulador JavaScript da prévia é uma implementação separada do motor Kotli
 | Preparação npm do runtime em CI | Node 22. |
 | Ferramenta de preparação nativa | Python com `lief==0.17.6`. |
 | Runtime dentro do APK | Node Android 24.18.0, ARM64. |
-| Ponte | Baileys 6.7.24; Pino 9.14.0; QRCode 1.5.4. |
+| Ponte | Baileys 7.0.2; Pino 9.14.0; QRCode 1.5.4. |
 | Firmware | PlatformIO, plataforma Espressif32, framework Arduino. |
 
 As fontes de verdade são [Gradle do aplicativo](android/app/build.gradle.kts), [plugins Gradle](android/build.gradle.kts), [lock do runtime](android/runtime-lock.json), [package da ponte](backend/whatsapp/package.json) e [configuração PlatformIO](backend/platformio.ini).

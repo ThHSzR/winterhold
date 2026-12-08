@@ -9,7 +9,7 @@ A licença MIT na raiz cobre o código original do Winterhold. Bibliotecas, mód
 | Node.js e bibliotecas Android utilizadas | Os pacotes, versões, URLs e SHA-256 estão em [android/runtime-lock.json](android/runtime-lock.json). |
 | Receitas e patches dos pacotes Android | [termux/termux-packages](https://github.com/termux/termux-packages). As receitas dos pacotes do lock identificam fontes e patches; o aplicativo Termux não é necessário em execução. |
 | Node.js upstream | [nodejs/node](https://github.com/nodejs/node), incluindo suas licenças e dependências. |
-| Baileys 6.7.24 | [WhiskeySockets/Baileys](https://github.com/WhiskeySockets/Baileys), MIT. |
+| Baileys 7.0.2 | [WhiskeySockets/Baileys](https://github.com/WhiskeySockets/Baileys), MIT. |
 | libsignal | [WhiskeySockets/libsignal-node](https://github.com/WhiskeySockets/libsignal-node), GPL-3.0; o commit de origem efetivamente resolvido consta no lockfile npm. |
 | Pino 9.14.0 | [pinojs/pino](https://github.com/pinojs/pino), MIT. |
 | QRCode 1.5.4 | [soldair/node-qrcode](https://github.com/soldair/node-qrcode), MIT. |

@@ -24,30 +24,51 @@ cert = None
 certificates = []
 notices = {}
 
+def write_bridge_bundle(ca, license_files):
+    assets = root / 'app/src/main/assets/bridge'
+    assets.mkdir(parents=True, exist_ok=True)
+    project = root.parent / 'backend/whatsapp'
+    if not (project / 'node_modules').is_dir():
+        raise RuntimeError('Run npm ci first')
+    with zipfile.ZipFile(assets / 'bridge.zip', 'w', zipfile.ZIP_DEFLATED) as bundle:
+        for name in ['server.js', 'package.json', 'package-lock.json']:
+            bundle.write(project / name, name)
+        for file in (project / 'node_modules').rglob('*'):
+            if file.is_file() and '.bin' not in file.parts:
+                if file.suffix == '.node':
+                    raise ValueError(f'Unexpected native npm addon: {file}')
+                bundle.write(file, file.relative_to(project).as_posix())
+        if not ca:
+            raise ValueError('CA bundle missing')
+        bundle.writestr('ca.pem', ca)
+        for name, content in license_files.items():
+            bundle.writestr('licenses/' + name, content)
+        bundle.write(root / 'runtime-lock.json', 'runtime-lock.json')
+
+
 def recover_published_runtime():
-    # The repository removes old Termux packages. Only reuse the exact runtime
-    # already shipped by this project, with every byte pinned and inputs equal.
+    # Old Termux archives may disappear. Reuse only individually pinned ELF,
+    # CA and licence bytes; always rebuild the JS bridge from current sources.
     expected = json.loads((root / 'runtime-fallback-sha256.json').read_text())
     apk = root.parent / 'dist/winterhold-demo-debug.apk'
     with zipfile.ZipFile(apk) as published:
-        artifacts = {name: published.read(name) for name in expected}
+        artifacts = {name: published.read(name) for name in expected if name.startswith('lib/arm64-v8a/')}
+        with zipfile.ZipFile(io.BytesIO(published.read('assets/bridge/bridge.zip'))) as bridge:
+            if bridge.read('runtime-lock.json') != (root / 'runtime-lock.json').read_bytes():
+                raise ValueError('Published runtime lock does not match')
+            for name in expected:
+                if name.startswith('bridge-resources/'):
+                    artifacts[name] = bridge.read(name.removeprefix('bridge-resources/'))
     for name, data in artifacts.items():
         if hashlib.sha256(data).hexdigest() != expected[name]:
             raise ValueError(f'Published runtime hash mismatch: {name}')
-    with zipfile.ZipFile(io.BytesIO(artifacts['assets/bridge/bridge.zip'])) as bridge:
-        for name, source in [('runtime-lock.json', root / 'runtime-lock.json'),
-                             ('server.js', root.parent / 'backend/whatsapp/server.js'),
-                             ('package.json', root.parent / 'backend/whatsapp/package.json'),
-                             ('package-lock.json', root.parent / 'backend/whatsapp/package-lock.json')]:
-            if bridge.read(name) != source.read_bytes():
-                raise ValueError(f'Published runtime does not match {name}')
     for name, data in artifacts.items():
         if name.startswith('lib/arm64-v8a/'):
             (output / Path(name).name).write_bytes(data)
-    assets = root / 'app/src/main/assets/bridge'
-    assets.mkdir(parents=True, exist_ok=True)
-    (assets / 'bridge.zip').write_bytes(artifacts['assets/bridge/bridge.zip'])
-    print('Recovered hash-verified runtime from the published APK')
+    licenses = {name.removeprefix('bridge-resources/licenses/'): content for name, content in artifacts.items()
+                if name.startswith('bridge-resources/licenses/')}
+    write_bridge_bundle(artifacts['bridge-resources/ca.pem'], licenses)
+    print('Recovered hash-verified runtime and rebuilt bridge from current sources')
 
 for package in lock['packages']:
     archive = cache / Path(package['Filename']).name.replace(':', '_')
@@ -127,21 +148,5 @@ while needed:
         if requirement.name in sonames:
             requirement.name = sonames[requirement.name]
     elf.write(str(output / sonames[name]))
-assets = root / 'app/src/main/assets/bridge'
-assets.mkdir(parents=True, exist_ok=True)
-project = root.parent / 'backend/whatsapp'
-assert (project / 'node_modules').is_dir(), 'Run npm ci first'
-with zipfile.ZipFile(assets / 'bridge.zip', 'w', zipfile.ZIP_DEFLATED) as bundle:
-    for name in ['server.js', 'package.json', 'package-lock.json']:
-        bundle.write(project / name, name)
-    for file in (project / 'node_modules').rglob('*'):
-        if file.is_file() and '.bin' not in file.parts:
-            assert file.suffix != '.node', f'Unexpected native npm addon: {file}'
-            bundle.write(file, file.relative_to(project).as_posix())
-    cert = cert or b'\n'.join(certificates)
-    assert cert, 'CA bundle missing'
-    bundle.writestr('ca.pem', cert)
-    for name, content in notices.items():
-        bundle.writestr('licenses/' + name, content)
-    bundle.write(root / 'runtime-lock.json', 'runtime-lock.json')
-print('Prepared', len(visited), 'ELFs, bridge bytes', (assets / 'bridge.zip').stat().st_size)
+write_bridge_bundle(cert or b'\n'.join(certificates), notices)
+print('Prepared', len(visited), 'ELFs and bridge')

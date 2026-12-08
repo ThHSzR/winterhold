@@ -9,5 +9,9 @@
   "lib/arm64-v8a/libssl.so": "0dc17a3f46dbfe6150db86760169b5fa821f50a5ea2b6bb1e17937c42c35b4a5",
   "lib/arm64-v8a/libwinterhold_node.so": "8f1b5a9554a6775935d71b4705f97db9b0f6e1d2e95f36d6261dc5bbce927ccc",
   "lib/arm64-v8a/libz.so": "d222459ee406bef07e6ab5a731e7a9f79665943ceb34c55f7f41bcd092268fa7",
-  "assets/bridge/bridge.zip": "f2834b1dc44e4d2e6b59b882cb4db84d268cd57fcd0d4c32ef1db101aed9643d"
+  "bridge-resources/ca.pem": "796f1389bfea13c0ed78f663b765baaff54a508e5483786bd6ece73c5e3e3cbe",
+  "bridge-resources/licenses/nodejs-lts-copyright": "148eacf7863ef4329224a29398623077200a27194aa075569faf4a0a85566ca5",
+  "bridge-resources/licenses/c-ares-copyright": "460f5e768fda3752ca2169a95df062578a10fb126bfd65f3b9b1a1bed2f84807",
+  "bridge-resources/licenses/libicu-LICENSE": "d5558cd419c8d46bdc958064cb97f963d1ea793866414c025906ec15033512ed",
+  "bridge-resources/licenses/zlib-copyright": "e32ff4e00d9d94930537635291da39e7e612703334bf6fde8c7f1686fe8a45a2"
 }
