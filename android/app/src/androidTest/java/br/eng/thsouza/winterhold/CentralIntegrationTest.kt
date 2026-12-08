@@ -155,6 +155,7 @@ class CentralIntegrationTest {
 
     @Test fun mqttBrokerRoutesPublishedTopicsToSubscribers() {
         instrumentation.runOnMainSync {
+            DemoCentral.store.liveMode = true
             DemoCentral.testRelayStates.remove("ci-esp")
             DemoCentral.store.lastSeen.remove("ci-esp")
         }
@@ -179,6 +180,21 @@ class CentralIntegrationTest {
                 assertEquals(String(payload), String(publication.second, 2 + topicLength,
                     publication.second.size - 2 - topicLength))
                 awaitCondition { DemoCentral.testPresence["ci-esp"]?.first == true }
+
+                publishMqttTopic(publisher, "winterhold/ci-presence-only/presenca",
+                    """{"device_id":"ci-presence-only","presence":false}""".toByteArray())
+                awaitCondition { DemoCentral.testPresence["ci-presence-only"]?.first == false }
+                val diagnostics = JSONObject(request("/api/v1/state").second).getJSONArray("physicalTests")
+                val presenceOnly = (0 until diagnostics.length()).map { diagnostics.getJSONObject(it) }
+                    .first { it.getString("deviceId") == "ci-presence-only" }
+                assertFalse(presenceOnly.getBoolean("presence"))
+                assertTrue(presenceOnly.getLong("presenceAt") > 0)
+                assertTrue(presenceOnly.isNull("temperature"))
+                assertTrue(presenceOnly.isNull("humidity"))
+                assertFalse(presenceOnly.getBoolean("available"))
+                assertEquals(400, request("/api/v1/action",
+                    """{"type":"toggleRelay","id":"ci-presence-only"}""").first)
+                instrumentation.runOnMainSync { DemoCentral.testPresence.remove("ci-presence-only") }
 
                 val irTopic = "winterhold/ci-esp/ir/recebido"
                 val irPayload = """{"device_id":"ci-esp","protocol":"DAIKIN","bits":152,"repeat":false,"state":"11DA2700"}""".toByteArray()
@@ -208,6 +224,9 @@ class CentralIntegrationTest {
                 val webState = JSONObject(request("/api/v1/state").second).getJSONObject("relayControl")
                 assertEquals("LOW", webState.getString("state"))
                 assertTrue(webState.getBoolean("available"))
+                assertEquals(24.0, webState.getDouble("temperature"), 0.01)
+                assertTrue(webState.getLong("relayAt") > 0)
+                assertTrue(webState.getJSONObject("ir").getLong("receivedAt") > 0)
                 assertEquals(200, request("/api/v1/action", """{"type":"toggleRelay","id":"ci-esp"}""").first)
                 val command = readMqttPacket(subscriber)
                 assertEquals(0x30, command.first)
@@ -272,6 +291,8 @@ class CentralIntegrationTest {
         assertEquals("ci-esp", liveState.getJSONArray("events").getJSONObject(0).getString("deviceId"))
         val demo = JSONObject(request("/api/v1/action", """{"type":"mode","value":"demo","acknowledgeRealDelivery":true}""").second)
         assertEquals(5, demo.getJSONArray("devices").length())
+        assertEquals(0, demo.getJSONArray("physicalTests").length())
+        assertTrue(demo.isNull("relayControl"))
         assertEquals(200, request("/api/v1/action", """{"type":"running","value":false}""").first)
         val reading = """{"type":"setDemoReading","id":"demo_servidores","temperature":30,"humidity":40,"voltage":220}"""
         assertEquals(200, request("/api/v1/action", reading).first)

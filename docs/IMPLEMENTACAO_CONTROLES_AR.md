@@ -15,6 +15,8 @@ Resumo das mudanças a incluir no commit para a tela de testes físicos, control
   - Inclui o estado `rele` (`HIGH`/`LOW`) no JSON de telemetria existente, para manter o estado sincronizado sem criar uma conexão nova.
   - Publica presença e protocolo/valor ou estado IR recebido; assina comandos para o relé e emissor IR.
 - **Tela Testes**
+  - Disponível também na web em `#testes`, com horários de recepção e seleção de dispositivos, inclusive IDs conhecidos apenas por PIR/IR antes da primeira amostra válida.
+  - A API autenticada expõe `physicalTests` e preserva `relayControl` para o ambiente em foco. A web bloqueia atuação no demo e quando não há estado atual ou há confirmação pendente.
   - Mostra temperatura, umidade, presença e detalhes do último sinal IR captado: protocolo, bits, repetição e valor/estado hexadecimal.
   - Permite alternar o relé apenas quando MQTT, telemetria e estado do relé forem recentes.
   - Aguarda uma confirmação MQTT nova antes de permitir outro comando.

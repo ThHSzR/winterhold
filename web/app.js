@@ -10,12 +10,14 @@ sessionStorage.removeItem('winterhold-web-key');
 const pages = {
   inicio: ['Visão geral', 'home'],
   ambientes: ['Ambientes', 'database'],
+  testes: ['Testes', 'radio'],
   historico: ['Histórico', 'history'],
   alertas: ['Alertas', 'bell'],
   equipe: ['Equipe', 'users'],
   ajustes: ['Ajustes', 'settings']
 };
-const mainPages = ['inicio', 'ambientes', 'alertas', 'historico'];
+const mainPages = ['inicio', 'ambientes', 'testes', 'alertas', 'historico'];
+let physicalDeviceId = null;
 let metric = 'temperature';
 let alertFilter = 'all';
 let dialog = null;
@@ -223,6 +225,29 @@ function metricCard(key, value, hint) {
     <div class="metric-value">${decimal(value)} <span>${METRICS[key].unit}</span></div>
     <div class="metric-card-foot"><span>${hint}</span><span class="tiny-line">${chart(state.samples.slice(0, 12).map(s => s[key]), true)}</span></div></section>`;
 }
+function physicalTestsPage() {
+  const heading = pageHead('BANCADA / DIAGNÓSTICO', 'Testes físicos', 'Sensores, receptor IR e relé via MQTT');
+  if (backend !== 'android' || state.mode !== 'esp') {
+    return `${heading}<section class="card empty">Os testes físicos exigem a central Android em modo real. A demonstração não representa os sensores ou atuadores da bancada.</section>`;
+  }
+  const devices = state.physicalTests || (state.relayControl ? [state.relayControl] : []);
+  const selected = devices.find(device => device.deviceId === physicalDeviceId)
+    || devices.find(device => device.deviceId === state.selectedDeviceId) || devices[0];
+  const connection = `<section class="card card-pad"><h2>Conexão MQTT</h2>${pill(state.mqttAvailable ? 'Ativa' : 'Indisponível', state.mqttAvailable ? 'normal' : 'offline')}<p>${escapeHtml(state.settings?.mqttStatus || 'MQTT indisponível')}</p></section>`;
+  if (!selected) return `${heading}${connection}<section class="card empty">Aguardando o primeiro pacote MQTT de um dispositivo.</section>`;
+  const choices = devices.map(device => `<button class="chip ${device === selected ? 'active' : ''}" data-action="physical-device" data-id="${escapeHtml(device.deviceId)}" aria-pressed="${device === selected}">${escapeHtml(device.name || device.deviceId)}</button>`).join('');
+  const stamp = value => value == null ? 'Ainda não recebido' : dateTime(value);
+  const ir = selected.ir;
+  const relayReady = selected.available && !selected.pending && state.mqttAvailable && selected.deviceId === state.selectedDeviceId;
+  return `${heading}${connection}<div class="chip-row" role="group" aria-label="Dispositivo da bancada">${choices}</div>
+    <p>${escapeHtml(selected.name || selected.deviceId)} · ${escapeHtml(selected.deviceId)}</p>
+    <div class="settings-grid">
+      <section class="card settings-card"><h2>Temperatura e umidade</h2><p>${decimal(selected.temperature)} °C · ${decimal(selected.humidity)}%</p><p>Última amostra: ${escapeHtml(stamp(selected.lastSeen))}</p></section>
+      <section class="card settings-card"><h2>Sensor de presença</h2><p>${selected.presence == null ? 'Aguardando estado' : selected.presence ? 'Presença detectada' : 'Sem presença'}</p><p>Última alteração recebida: ${escapeHtml(stamp(selected.presenceAt))}</p><p>Estado recebido do sensor; não é uma nova medição a cada atualização da página.</p></section>
+      <section class="card settings-card"><h2>Último sinal IR</h2>${ir ? `<dl><dt>Protocolo</dt><dd>${escapeHtml(ir.protocol)}</dd><dt>Tamanho</dt><dd>${escapeHtml(ir.bits)} bits</dd><dt>Repetição</dt><dd>${ir.repeat ? 'Sim' : 'Não'}</dd><dt>Valor / estado hexadecimal</dt><dd class="ir-code">${escapeHtml(ir.code)}</dd></dl><p>Recebido: ${escapeHtml(stamp(ir.receivedAt))}</p>` : '<p>Aguardando sinal do controle no receptor IR.</p>'}</section>
+      <section class="card settings-card"><h2>Relé</h2><p>Último nível informado: ${escapeHtml(selected.state ?? 'indisponível')}</p><p>Última confirmação: ${escapeHtml(stamp(selected.relayAt))}</p><button class="btn" data-action="toggle-relay" data-id="${escapeHtml(selected.deviceId)}" ${relayReady ? '' : 'disabled'}>${selected.pending ? 'Aguardando confirmação' : selected.state === 'HIGH' ? 'Definir saída LOW' : 'Definir saída HIGH'}</button><p role="status">${escapeHtml(selected.status || 'O comando exige estado do relé e telemetria recentes.')}</p><p>HIGH/LOW indica o nível informado pelo ESP, não o estado físico da carga. A polaridade depende da montagem.</p><button class="btn secondary" disabled>Enviar temperatura por IR</button><p>Indisponível até identificar e implementar o protocolo do ar-condicionado.</p></section>
+    </div>`;
+}
 function historyPage() {
   const samples = state.samples;
   const selected = METRICS[metric];
@@ -352,7 +377,7 @@ function render(savedFormId = null) {
   document.title = `${pages[page][0]} · Winterhold`;
   document.querySelector('.demo-badge').innerHTML = `<span class="pulse"></span>${backend === 'android' ? 'CENTRAL ANDROID' : 'PRÉVIA'}`;
   document.querySelector('.sidebar-note').innerHTML = `<span class="pulse"></span><strong>${backend === 'android' ? (state.mode === 'demo' ? 'DEMONSTRAÇÃO' : 'ESP32 / MQTT') : 'PRÉVIA'}</strong><span>${backend === 'android' && state.mode === 'esp' ? escapeHtml(state.selectedDeviceId ? environmentName(state.selectedDeviceId) : 'Aguardando leituras') : escapeHtml(environmentName(state.selectedDeviceId))}</span>`;
-  updateContent(({ inicio: overview, ambientes: environmentsPage, historico: historyPage, alertas: alertsPage, equipe: peoplePage, ajustes: settingsPage })[page](), savedFormId);
+  updateContent(({ inicio: overview, ambientes: environmentsPage, testes: physicalTestsPage, historico: historyPage, alertas: alertsPage, equipe: peoplePage, ajustes: settingsPage })[page](), savedFormId);
   if (dialog) renderDialog();
 }
 function openDialog(type, id = null) {
@@ -426,6 +451,13 @@ document.addEventListener('click', async e => {
   const target = e.target.closest('[data-action]');
   if (!target) return;
   const action = target.dataset.action;
+  if (action === 'physical-device') {
+    physicalDeviceId = target.dataset.id;
+    if (state.devices?.some(device => device.id === physicalDeviceId)) {
+      await sendAction({ type: 'selectedDevice', value: physicalDeviceId }, () => {});
+    } else render();
+    return;
+  }
   if (action === 'mode' && target.checked && !window.confirm('O demo pode enviar SMS, e-mail e WhatsApp reais aos destinatários cadastrados. Ativar e permitir alertas simulados?')) { target.checked = false; return; }
   if (action === 'dismiss' && e.target === target) { closeDialog(); return; }
   if (action === 'bridge-relink') {

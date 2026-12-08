@@ -6,7 +6,7 @@ O Winterhold é uma central de monitoramento de **temperatura, umidade e tensão
 
 O próprio APK executa a central, o servidor web, o receptor MQTT e, em ARM64, o Node/Baileys usado para WhatsApp. A operação dessa versão não exige Termux, PM2, um broker MQTT separado ou um computador permanentemente ligado. A interface nativa e os navegadores conectados trabalham sobre o estado mantido no celular.
 
-Este manual descreve a implementação presente na `main`, versão Android **`0.7.1`**, código **8**. Os nomes de campos e ações da API são apresentados como aparecem no código. Os exemplos usam endereços e credenciais fictícios.
+Este manual descreve a implementação presente na `main`, versão Android **`0.8.0`**, código **9**. Os nomes de campos e ações da API são apresentados como aparecem no código. Os exemplos usam endereços e credenciais fictícios.
 
 > **Demonstração também pode enviar mensagens reais.** Ao ativá-la no APK ou na web, você autoriza que violações e normalizações fictícias enviem SMS, e-mail e WhatsApp aos destinatários configurados. As mensagens automáticas recebem `[SIMULADO]`; os testes explícitos recebem `[TESTE SIMULADO]`.
 
@@ -199,12 +199,19 @@ O servidor não usa `X-Forwarded-For` ou `X-Forwarded-Proto` para transformar um
 | --- | --- | --- |
 | Início / Visão geral | Barra inferior: **Início**. | `#inicio`. |
 | Ambientes | Barra inferior: **Ambientes**. | `#ambientes`. |
+| Testes físicos | Barra inferior: **Testes**. | `#testes`. |
 | Alertas | Barra inferior: **Alertas**. | `#alertas`. |
 | Histórico | Barra inferior: **Histórico**. | `#historico`. |
 | Equipe / Destinatários | Abra **Alertas → Equipe** no topo. | `#equipe`, navegação lateral ou link em Alertas. |
 | Ajustes | Ícone de engrenagem no topo. | `#ajustes`. |
 
-A web organiza a navegação para telas largas e estreitas. A barra principal em telas menores prioriza Início, Ambientes, Alertas e Histórico; links complementares levam às demais páginas.
+A web organiza a navegação para telas largas e estreitas. A barra principal em telas menores prioriza Início, Ambientes, Testes, Alertas e Histórico; links complementares levam às demais páginas.
+
+### 4.4. Diagnóstico dos novos componentes
+
+Em **Testes**, o APK e a web mostram temperatura, umidade, o último estado de presença, protocolo/bits/repetição/valor hexadecimal do sinal IR e o nível do relé. A web mostra também os horários de recepção e lista dispositivos conhecidos apenas por PIR/IR, mesmo antes de uma leitura válida do DHT22. Valores ausentes permanecem indisponíveis, sem serem convertidos para zero ou ausência de presença.
+
+Na web, a tela exige modo real. Selecionar um ambiente cadastrado atualiza o foco compartilhado da central; selecionar um ID ainda não cadastrado permite apenas consultar o diagnóstico. O relé exige ambiente real selecionado, MQTT ativo, telemetria e estado recentes e nenhuma confirmação pendente. HIGH/LOW é o nível informado pelo ESP, não uma confirmação elétrica da carga. **Enviar temperatura por IR** continua desabilitado até identificar e implementar o protocolo do ar-condicionado. Os testes de integração usam clientes MQTT de bancada isolados; não acionam uma instalação física.
 
 ### 4.2. O que é compartilhado
 
@@ -1059,6 +1066,8 @@ O logout é POST autenticado. Ele não exige um JSON de ação e não exclui a c
 | `selectedDeviceId` | ID selecionado no modo atual. |
 | `deliveries` | Até 100 registros: `eventId`, `contactId`, `channel`, `status` e `destination`. |
 | `devices` | Perfis do modo atual: `id`, `name`, `icon`, `favorite`, `lastSeen`, `online` e seis limites. |
+| `physicalTests` | No modo real, lista diagnósticos de todos os IDs conhecidos por perfil, PIR, IR ou relé. Cada item possui `deviceId`, `name`, `temperature`, `humidity`, `lastSeen`, `presence`, `presenceAt`, `state`, `relayAt`, `available`, `pending`, `status` e `ir` (`protocol`, `bits`, `repeat`, `code`, `receivedAt`). No demo retorna lista vazia. |
+| `relayControl` | Diagnóstico do ambiente real em foco, com a mesma estrutura de um item de `physicalTests`; `null` no demo. Dados de PIR/IR/relé são de execução, sem promessa de retenção após reiniciar o processo. |
 | `mqttAvailable` | Indicação de que a entrada MQTT iniciou; não prova que há ESP conectado. |
 | `settings` | Campos públicos/configuração permitida e indicadores, descritos abaixo. |
 | `deviceHealth` | `battery`, `memory`, `storage` e `uptime` do Android. |
@@ -1277,7 +1286,7 @@ Sem os arquivos gerados do runtime, é possível compilar a central para exercit
 | Suíte | Cobertura principal |
 | --- | --- |
 | 14 testes unitários Android em `DemoStoreTest` | Decodificação de telemetria; perfis e limites; independência dos cinco ambientes; violações manuais/automáticas; normalização; deduplicação; reconhecimento e reinício; persistência/migração e rejeição de estado inválido. |
-| 8 testes Node em `web/test` | Estado da prévia; ambientes independentes; rotas de destinatários; escape de conteúdo; sessão/reconexão com APK; servidor estático. |
+| 11 testes Node em `web/test` | Estado da prévia; ambientes independentes; rotas de destinatários; escape de conteúdo; sessão/reconexão com APK; diagnóstico físico, bloqueios de relé, ausência de telemetria e servidor estático. |
 | `CentralIntegrationTest` | Servidor real da central, sessão, publicação MQTT, persistência, parada/retomada e continuidade com atividade fechada. |
 | `SecurityDeliveryIntegrationTest` | TLS com certificado verificado; login/logout; revogação/reset; limite de tentativas; ausência de gestão de contas pela web; cinco ambientes e mensagens simuladas em receptor HTTP local; bloqueios de configuração. |
 | `DeviceSetupTest` | Preparação optativa de um aparelho de teste; não configura credenciais sem parâmetros explícitos. |

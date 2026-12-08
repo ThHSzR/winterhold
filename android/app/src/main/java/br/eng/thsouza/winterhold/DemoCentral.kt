@@ -515,17 +515,12 @@ internal class DemoHttpServer(
                     .put("temperatureMin", profile.temperatureMin).put("temperatureMax", profile.temperatureMax)
                     .put("humidityMin", profile.humidityMin).put("humidityMax", profile.humidityMax)
                     .put("voltageMin", profile.voltageMin).put("voltageMax", profile.voltageMax)) }))
-            .put("relayControl", store.selectedDeviceId?.takeIf { store.liveMode }?.let { id -> JSONObject()
-                .put("deviceId", id)
-                .put("state", DemoCentral.testRelayStates[id]?.first ?: JSONObject.NULL)
-                .put("available", DemoCentral.canToggleTestRelay(id))
-                .put("pending", DemoCentral.testCommandPending)
-                .put("status", DemoCentral.testCommandStatus)
-                .put("presence", DemoCentral.testPresence[id]?.first ?: JSONObject.NULL)
-                .put("ir", DemoCentral.testIrSignals[id]?.let { signal -> JSONObject()
-                    .put("protocol", signal.protocol).put("bits", signal.bits)
-                    .put("code", signal.code).put("repeat", signal.repeat) } ?: JSONObject.NULL)
-            } ?: JSONObject.NULL)
+            .put("physicalTests", JSONArray(if (store.liveMode)
+                (store.environments.keys + DemoCentral.testPresence.keys + DemoCentral.testIrSignals.keys +
+                    DemoCentral.testRelayStates.keys).distinct().sorted().map { physicalTestSnapshot(it) }
+                else emptyList<JSONObject>()))
+            .put("relayControl", store.selectedDeviceId?.takeIf { store.liveMode }?.let { physicalTestSnapshot(it) }
+                ?: JSONObject.NULL)
             .put("mqttAvailable", DemoCentral.mqttStatus.startsWith("Recebendo"))
             .put("settings", DeliverySettings(context).let { settings -> JSONObject()
                 .put("smtpHost", settings.smtpHost).put("smtpUser", settings.smtpUser).put("smtpFrom", settings.smtpFrom)
@@ -539,6 +534,25 @@ internal class DemoHttpServer(
                     context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED)
                 .put("batteryExempt", CentralService.batteryExempt(context)) })
             .put("deviceHealth", health)
+    }
+
+    // Include devices seen only through PIR/IR before their first valid sensor sample.
+    private fun physicalTestSnapshot(id: String): JSONObject {
+        val latest = store.liveReadings.firstOrNull { it.deviceId == id }
+        return JSONObject()
+            .put("deviceId", id).put("name", store.environments[id]?.name ?: id)
+            .put("temperature", latest?.temperature ?: JSONObject.NULL)
+            .put("humidity", latest?.humidity ?: JSONObject.NULL)
+            .put("lastSeen", store.lastSeen[id] ?: JSONObject.NULL)
+            .put("presenceAt", DemoCentral.testPresence[id]?.second ?: JSONObject.NULL)
+            .put("relayAt", DemoCentral.testRelayStates[id]?.second ?: JSONObject.NULL)
+            .put("state", DemoCentral.testRelayStates[id]?.first ?: JSONObject.NULL)
+            .put("available", DemoCentral.canToggleTestRelay(id))
+            .put("pending", DemoCentral.testCommandPending).put("status", DemoCentral.testCommandStatus)
+            .put("presence", DemoCentral.testPresence[id]?.first ?: JSONObject.NULL)
+            .put("ir", DemoCentral.testIrSignals[id]?.let { signal -> JSONObject()
+                .put("protocol", signal.protocol).put("bits", signal.bits).put("code", signal.code)
+                .put("repeat", signal.repeat).put("receivedAt", signal.receivedAt) } ?: JSONObject.NULL)
     }
 
     private fun applyAction(action: JSONObject) {
