@@ -1,0 +1,13 @@
+{
+  "lib/arm64-v8a/libc++_shared.so": "59a52b43b61d085d301e5e22cb9ff368b4262ac05e74871727c7847a1a164676",
+  "lib/arm64-v8a/libcares.so": "5a2665c88ed486f0470601e6d7ed32ef6089b6cb787135d1313e27f441db3070",
+  "lib/arm64-v8a/libcrypto.so": "c58108bb477c6728673897695f17b3d127742296a3943d75725c401a28f1f95d",
+  "lib/arm64-v8a/libicudata.so": "db4787d8a3ecb58b1bb71dc0e2b4c627a83f439bb53fe6e000fb7e8c37a73d42",
+  "lib/arm64-v8a/libicui18n.so": "f510bc751a6241b153bc2ab2802d2a98acdde8efd246c5306efeaa90c7487f2f",
+  "lib/arm64-v8a/libicuuc.so": "fd9dd80464afafccc382f9b781585383a78e656adc9f0dfa889be1ecdec96269",
+  "lib/arm64-v8a/libsqlite3.so": "5b24d3e4d56c1f1c9c913de8b87f65396db730c098fb40bafa9fc40b4edc4f02",
+  "lib/arm64-v8a/libssl.so": "0dc17a3f46dbfe6150db86760169b5fa821f50a5ea2b6bb1e17937c42c35b4a5",
+  "lib/arm64-v8a/libwinterhold_node.so": "8f1b5a9554a6775935d71b4705f97db9b0f6e1d2e95f36d6261dc5bbce927ccc",
+  "lib/arm64-v8a/libz.so": "d222459ee406bef07e6ab5a731e7a9f79665943ceb34c55f7f41bcd092268fa7",
+  "assets/bridge/bridge.zip": "f2834b1dc44e4d2e6b59b882cb4db84d268cd57fcd0d4c32ef1db101aed9643d"
+}

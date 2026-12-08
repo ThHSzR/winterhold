@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import tarfile
 import urllib.request
+import urllib.error
 import zipfile
 import lief
 
@@ -22,11 +23,43 @@ aliases = {}
 cert = None
 certificates = []
 notices = {}
+
+def recover_published_runtime():
+    # The repository removes old Termux packages. Only reuse the exact runtime
+    # already shipped by this project, with every byte pinned and inputs equal.
+    expected = json.loads((root / 'runtime-fallback-sha256.json').read_text())
+    apk = root.parent / 'dist/winterhold-demo-debug.apk'
+    with zipfile.ZipFile(apk) as published:
+        artifacts = {name: published.read(name) for name in expected}
+    for name, data in artifacts.items():
+        if hashlib.sha256(data).hexdigest() != expected[name]:
+            raise ValueError(f'Published runtime hash mismatch: {name}')
+    with zipfile.ZipFile(io.BytesIO(artifacts['assets/bridge/bridge.zip'])) as bridge:
+        for name, source in [('runtime-lock.json', root / 'runtime-lock.json'),
+                             ('server.js', root.parent / 'backend/whatsapp/server.js'),
+                             ('package.json', root.parent / 'backend/whatsapp/package.json'),
+                             ('package-lock.json', root.parent / 'backend/whatsapp/package-lock.json')]:
+            if bridge.read(name) != source.read_bytes():
+                raise ValueError(f'Published runtime does not match {name}')
+    for name, data in artifacts.items():
+        if name.startswith('lib/arm64-v8a/'):
+            (output / Path(name).name).write_bytes(data)
+    assets = root / 'app/src/main/assets/bridge'
+    assets.mkdir(parents=True, exist_ok=True)
+    (assets / 'bridge.zip').write_bytes(artifacts['assets/bridge/bridge.zip'])
+    print('Recovered hash-verified runtime from the published APK')
+
 for package in lock['packages']:
     archive = cache / Path(package['Filename']).name.replace(':', '_')
     if not archive.exists():
         print('Downloading', package['Package'], flush=True)
-        urllib.request.urlretrieve(lock['repository'] + package['Filename'], archive)
+        try:
+            urllib.request.urlretrieve(lock['repository'] + package['Filename'], archive)
+        except urllib.error.HTTPError as error:
+            if error.code != 404:
+                raise
+            recover_published_runtime()
+            raise SystemExit(0)
     assert hashlib.sha256(archive.read_bytes()).hexdigest() == package['SHA256'], archive
     data = archive.read_bytes()
     assert data[:8] == b'!<arch>\n'

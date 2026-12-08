@@ -4,7 +4,7 @@ O APK Kotlin/Jetpack Compose é a central. Ele recebe MQTT dos dispositivos conf
 
 ## Instalar ou compilar
 
-Instale o [APK de debug](../dist/winterhold-demo-debug.apk) no Android 8+ (API 26). Instalações anteriores com assinatura diferente podem exigir desinstalação, que apaga os dados locais. Antes de compilar o APK com runtime, execute `npm ci --omit=optional --ignore-scripts` em `backend/whatsapp`, instale `lief==0.17.6` no Python e rode `python android/prepare-runtime.py` na raiz. Os pacotes Android são fixados por URL/versão/SHA-256 em `android/runtime-lock.json`, com bibliotecas relocalizadas para o APK. Depois, abra `android/` no Android Studio com JDK 17 e SDK 36, ou execute `./gradlew :app:testDebugUnitTest :app:assembleDebug`. Saída: `app/build/outputs/apk/debug/app-debug.apk`.
+Instale o [APK de debug](../dist/winterhold-demo-debug.apk) no Android 8+ (API 26). Instalações anteriores com assinatura diferente podem exigir desinstalação, que apaga os dados locais. Se algum pacote fixado não estiver mais no repositório Termux (HTTP 404), a preparação reutiliza o runtime do APK versionado somente após verificar os hashes e a correspondência dos arquivos da ponte e do lockfile. Antes de compilar o APK com runtime, execute `npm ci --omit=optional --ignore-scripts` em `backend/whatsapp`, instale `lief==0.17.6` no Python e rode `python android/prepare-runtime.py` na raiz. Os pacotes Android são fixados por URL/versão/SHA-256 em `android/runtime-lock.json`, com bibliotecas relocalizadas para o APK. Depois, abra `android/` no Android Studio com JDK 17 e SDK 36, ou execute `./gradlew :app:testDebugUnitTest :app:assembleDebug`. Saída: `app/build/outputs/apk/debug/app-debug.apk`.
 
 ## Dispositivos MQTT e ambientes
 
