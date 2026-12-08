@@ -29,6 +29,14 @@ Resumo das mudanças a incluir no commit para a tela de testes físicos, control
 
 ## Validação e limitações
 
+### Atualização 0.8.0 — paridade do diagnóstico web
+
+- **PASSOU:** 11 testes web e verificação de DOM da preservação dos formulários. A tela distingue ausência de dado, `false` e zero, escapa conteúdo recebido e bloqueia relé com MQTT/estado inválidos ou confirmação pendente.
+- **PASSOU:** build/unitários e instrumentação/ciclo de vida em emuladores API 30 e 35. O teste MQTT verifica também IDs conhecidos apenas por PIR, horários recebidos, estado incompleto sem autorização de relé e diagnóstico vazio no demo.
+- **NÃO EXECUTADO:** instalação e validação desta atualização no A30, indisponível por ADB durante a automação. A publicação é uma pré-release. Nenhum comando foi enviado a hardware real. O A10 não foi alterado.
+
+### Validações anteriores e condições da bancada
+
 - Firmware: `pio run -d backend` compilou para `nodemcuv2`.
 - Android: testes unitários e compilação dos testes instrumentados passaram. As suítes de integração e segurança foram executadas no Galaxy A30 em uma instalação isolada, com identificador e portas diferentes da instalação existente.
 - Web: `node --test web/test/*.test.mjs` valida também a apresentação do relé no modo real e a ausência do controle no modo demo.

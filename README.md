@@ -8,6 +8,8 @@ O próprio APK executa a central, o servidor web, o receptor MQTT e, em ARM64, o
 
 Este manual descreve a implementação presente na `main`, versão Android **`0.8.0`**, código **9**. Os nomes de campos e ações da API são apresentados como aparecem no código. Os exemplos usam endereços e credenciais fictícios.
 
+A distribuição 0.8.0 está identificada como **pré-release**: os testes automatizados passaram, mas a atualização/validação desta versão no A30 ainda aguarda acesso ao aparelho. Consulte o [estado do artefato](dist/README.md).
+
 > **Demonstração também pode enviar mensagens reais.** Ao ativá-la no APK ou na web, você autoriza que violações e normalizações fictícias enviem SMS, e-mail e WhatsApp aos destinatários configurados. As mensagens automáticas recebem `[SIMULADO]`; os testes explícitos recebem `[TESTE SIMULADO]`.
 
 > **Estado da validação:** a central, o runtime integrado, o acesso HTTPS e os testes de entrega com receptor local foram verificados. A sessão WhatsApp também foi observada conectada no A30, mas o recebimento real ainda está em validação, com uma divergência de identificador de destinatário diagnosticada. Leia [validação e limitações](#validacao) para os resultados e pontos em acompanhamento.
@@ -993,7 +995,7 @@ O payload deve ter de **1 a 1024 bytes**. O receptor usa a hora do Android no re
 
 O receptor é um endpoint mínimo para o firmware, com protocolo **MQTT 3.1.1**, usuário `winterhold` e chave da central. Suporta `CONNECT`, publicação **QoS 0 sem retain**, `PINGREQ` e `DISCONNECT`.
 
-Não implementa assinaturas, distribuição a outros clientes, QoS 1/2, mensagens retidas ou Last Will. Um `mosquitto_sub` não serve para observar o histórico nessa porta; use a interface ou `/api/v1/state`.
+O broker implementa assinaturas e encaminhamento QoS 0, incluindo filtros `+` e `#`. Não mantém mensagens retidas, não reproduz histórico para novos assinantes e não implementa QoS 1/2 ou Last Will. Para consultar o histórico persistido, use a interface ou `/api/v1/state`.
 
 Há até 8 conexões simultâneas, limite de pacote MQTT de 2048 bytes e timeout de leitura de socket de 45 segundos. O client ID aceito usa o mesmo padrão de caracteres do ID de dispositivo. O segredo é compartilhado pelos dispositivos; não há credenciais/ACL individuais por ambiente.
 
@@ -1084,6 +1086,7 @@ O corpo sempre possui `type`. Os nomes de variável usados na API são `temperat
 | --- | --- | --- |
 | `mode` | `value: "esp"` ou `"demo"`; para demo, `acknowledgeRealDelivery: true`. | Alterna modo. Ativar demo também liga avanço automático. |
 | `selectedDevice` | `value: ID`. | Seleciona um perfil existente no modo atual. |
+| `toggleRelay` | `id`. | Alterna HIGH/LOW apenas para o ambiente real em foco com MQTT, telemetria e estado recentes, sem confirmação pendente. Não exige nem realiza envio IR. |
 | `saveEnvironment` | `environment: {id, name, icon, limits, favorite?}`. | Cria/edita perfil real ou edita perfil demo existente; valida seis faixas. |
 | `favoriteEnvironment` | `id`, `value: boolean`. | Define favorito. |
 | `setDemoReading` | `id`, `temperature`, `humidity`, `voltage`. | Adiciona leitura manual e avalia faixas; exige modo demo. |
@@ -1324,7 +1327,7 @@ O [workflow Android](.github/workflows/android-demo.yml) roda em pull requests, 
 
 Os emuladores da matriz são x86_64 e exercitam a central sem o runtime ARM64. A validação do Node integrado precisa do aparelho/ABI correspondente.
 
-O [workflow web](.github/workflows/web-demo.yml) executa checagem de sintaxe e testes Node em pull requests e pushes na branch `APK`. Um push somente em `main` não é um gatilho desse workflow na configuração atual.
+O [workflow web](.github/workflows/web-demo.yml) executa checagem de sintaxe e testes Node em pull requests e pushes nas branches `APK` e `main`.
 
 O arquivo em `dist/` pode ser substituído por um novo build do bot. Para identificar exatamente um binário, registre seu hash e o commit/build correspondente; não trate o número de versão, sozinho, como identidade do arquivo.
 
@@ -1424,7 +1427,7 @@ mosquitto_pub -h IP_DO_CELULAR -p 1883 -u winterhold -P CHAVE_MQTT_DO_APK \
 
 Essa publicação entra como **telemetria real**, pode criar o ambiente e pode disparar notificações conforme seus limites. A opção `-P` passa o segredo como argumento do processo; use uma bancada controlada e não copie a chave real para documentação ou logs compartilhados.
 
-Não use `-r`, QoS 1/2 ou assinatura nessa porta. Para conferir a recepção, consulte o horário da amostra na central; o retorno de um cliente QoS 0 não representa confirmação de processamento pela aplicação.
+Use QoS 0. Assinaturas nessa porta recebem novas publicações compatíveis com o filtro, sem reprodução de histórico. Para conferir a ingestão de uma amostra, consulte o horário na central; o retorno de um cliente QoS 0 não representa confirmação de processamento pela aplicação.
 
 ### 20.6. Conferir um APK baixado
 

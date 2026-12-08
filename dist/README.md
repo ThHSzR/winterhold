@@ -1,26 +1,22 @@
 # APK Winterhold
 
-[Baixar APK da release v0.7.1](https://github.com/ThHSzR/winterhold/releases/tag/v0.7.1) · [Arquivo direto na main](winterhold-demo-debug.apk)
+[Pré-release v0.8.0](https://github.com/ThHSzR/winterhold/releases/tag/v0.8.0) · [APK direto da main](winterhold-demo-debug.apk)
 
-Versão Android **0.7.1**, código **8**, com runtime **ARM64**. Corrige a perda de preenchimento nos formulários web durante a atualização automática dos dados, preservando valores, senha, foco e posição do cursor.
+Android **0.8.0**, código **9**, ARM64. Inclui os controles de relé/PIR/IR já integrados e a página web Testes com diagnóstico completo, horários e bloqueios de atuação. O envio de temperatura por IR permanece indisponível até implementar o protocolo do equipamento.
 
-- Código usado na compilação: `97f4846585b70ed73f159ee24758443a3a4ec960`.
-- [Build e testes GitHub Actions](https://github.com/ThHSzR/winterhold/actions/runs/39529924239).
-- Tamanho: 61,195,394 bytes (58.36 MiB).
-- SHA-256: `421a7e13fc12cc4610874139914f35392168d388a397d2c46ddcc22dd713168e`.
-- Aplicativo de debug com a chave pública de desenvolvimento do repositório. Para produção, use assinatura privada própria.
+- Código compilado: `26cefde8e1cccf0d039f3f6d7ee97ceebea33b4c`.
+- [Build e testes Android](https://github.com/ThHSzR/winterhold/actions/runs/48110356619).
+- [Testes web](https://github.com/ThHSzR/winterhold/actions/runs/48110356713).
+- Tamanho: 62,102,323 bytes (59.23 MiB).
+- SHA-256: `3538dd382f1243604cff40748b817b70ed29b8cb08d183363caccd3e97955c53`.
+- Assinatura pública de desenvolvimento do repositório; use chave própria para uma distribuição de produção.
 
-## Validação desta versão
+## Validação desta atualização
 
-- Oito testes web e checagem de sintaxe.
-- Verificação de DOM com atualizações repetidas, senha/cursor/foco, estado visível atualizado, falha e sucesso de gravação e leitura demo.
-- Build e testes unitários Android, instrumentação e ciclo de vida em emuladores API 30 e 35.
-- Atualização instalada no Galaxy A30, Android 11; versão/código conferidos e assets web corrigidos verificados pela central em execução.
+**PASSOU:** 11 testes web, checagens de sintaxe, verificação de DOM da preservação de formulários, build/unitários Android e instrumentação/ciclo de vida API 30 e 35. A instrumentação verifica PIR/IR/relé com clientes MQTT isolados, diagnósticos sem amostra válida e bloqueio no demo. O ZIP, o JavaScript incluído e os hashes do runtime ARM64 foram conferidos.
 
-Depois de instalar, recarregue a página web. A atualização do processo pode exigir novo login. Atualizar com a mesma assinatura preserva os dados; desinstalar ou limpar dados os remove.
+**NÃO EXECUTADO:** atualização e validação desta versão no A30, que não estava acessível por ADB na execução da automação. Nenhum dispositivo físico foi acionado. A configuração elétrica, a polaridade do relé e o protocolo do ar exigem validação específica de bancada. O A10 não foi alterado.
 
-## Recursos e pontos em acompanhamento
+Instale como atualização com assinatura compatível, preservando os dados. Não desinstale nem limpe dados para atualizar. Recarregue a página web para obter os assets novos; pode ser necessário novo login após reiniciar o processo.
 
-Inclui central MQTT, HTTPS com usuário/senha, demonstração e runtime Node/Baileys privado, sem exigir o aplicativo Termux. A sessão WhatsApp foi observada conectada no A30, mas o recebimento real e a resolução do identificador brasileiro do destinatário continuam em acompanhamento. O SMTP respondeu 535 na autenticação e precisa da configuração/credencial apropriada do provedor. SMS foi confirmado pelo proprietário em um A73 com chip.
-
-O código original está sob [MIT](../LICENSE). Os componentes incluídos no APK mantêm suas [licenças de terceiros](../THIRD_PARTY_NOTICES.md). Consulte o [manual completo](../README.md) e o [registro da issue #2](../docs/ISSUE_2.md).
+SMS continua dependendo de SIM/permissão; SMTP exige credenciais e habilitação de acesso no provedor; pareamento e recebimento WhatsApp precisam ser verificados na instalação real. Código original sob [MIT](../LICENSE), com [licenças próprias dos terceiros](../THIRD_PARTY_NOTICES.md). Consulte o [manual](../README.md) e a [documentação dos controles](../docs/IMPLEMENTACAO_CONTROLES_AR.md).
