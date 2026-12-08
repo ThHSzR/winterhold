@@ -36,6 +36,13 @@ test('web conecta com sessão e retoma o APK após indisponibilidade sem usar da
   assert.equal(vm.runInContext('backend', context), 'android');
   assert.equal(vm.runInContext('state.running', context), false);
   assert.ok(requests.some(r => r.path === '/api/v1/state'));
+  vm.runInContext(`state.mode = 'esp'; state.relayControl = { deviceId: state.selectedDeviceId, state: 'LOW', available: true, presence: true, ir: {protocol:'NEC', bits:32, code:'<unsafe>', repeat:false} };`, context);
+  const html = vm.runInContext('overview()', context);
+  assert.match(html, /data-action="toggle-relay"/);
+  assert.match(html, /Definir saída HIGH/);
+  assert.match(html, /&lt;unsafe&gt;/);
+  vm.runInContext("state.mode = 'demo'", context);
+  assert.doesNotMatch(vm.runInContext('overview()', context), /data-action="toggle-relay"/);
   assert.ok(requests.filter(r => r.path === '/api/v1/state').every(r => r.options.credentials === 'same-origin' && !r.options.headers?.['X-Winterhold-Key']));
 
   available = false;

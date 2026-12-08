@@ -187,6 +187,15 @@ function overview() {
         ${metricCard('voltage', latest.voltage, `${decimal(selected?.limits.voltageMin)}–${decimal(selected?.limits.voltageMax)} V`)}
       </div>
     </div>
+    ${live ? `<section class="card card-pad" aria-label="Controle do relé">
+      <h2>Controle do relé</h2>
+      <p>Saída: ${escapeHtml(state.relayControl?.state ?? 'sem estado atual')} · última presença recebida: ${state.relayControl?.presence == null ? 'indisponível' : state.relayControl.presence ? 'detectada' : 'não detectada'}</p>
+      <p>Último sinal IR: ${state.relayControl?.ir ? `${escapeHtml(state.relayControl.ir.protocol)} · ${state.relayControl.ir.bits} bits · ${escapeHtml(state.relayControl.ir.code)}${state.relayControl.ir.repeat ? ' · repetição' : ''}` : 'indisponível'}</p>
+      <button class="btn" data-action="toggle-relay" data-id="${escapeHtml(state.relayControl?.deviceId ?? '')}" ${state.relayControl?.available ? '' : 'disabled'}>${state.relayControl?.state === 'HIGH' ? 'Definir saída LOW' : 'Definir saída HIGH'}</button>
+      <p>${escapeHtml(state.relayControl?.status || 'O relé exige telemetria e estado recentes. A polaridade depende da montagem.')}</p>
+      <button class="btn secondary" disabled>Enviar temperatura por IR</button>
+      <p>Envio de temperatura por IR indisponível até identificar o protocolo do ar-condicionado.</p>
+    </section>` : ''}
     <div class="home-quick"><a class="btn secondary" href="#ambientes">Gerenciar ambientes →</a><a class="btn ghost" href="#alertas">Alertas abertos: ${state.events.filter(item => !item.resolved && item.simulated !== live).length}</a></div>
     <div class="below-grid">
       <div>${section('Central e dispositivo')}
@@ -475,6 +484,10 @@ document.addEventListener('click', async e => {
     return;
   }
   if (action === 'metric') { metric = target.dataset.metric; render(); return; }
+  if (action === 'toggle-relay') {
+    if (backend === 'android' && state.mode === 'esp' && state.relayControl?.available && target.dataset.id === state.selectedDeviceId) await sendAction({ type: 'toggleRelay', id: target.dataset.id }, () => {});
+    return;
+  }
   if (action === 'selected-device') {
     await sendAction({ type: 'selectedDevice', value: target.dataset.id }, () => selectDemoDevice(state, target.dataset.id));
     return;

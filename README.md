@@ -879,6 +879,8 @@ Copiar preferências cifradas para outro aparelho não garante recuperar os segr
 
 ## 16. ESP8266, sensores, firmware e MQTT
 
+A tela **Testes** do aplicativo e o painel inicial web apresentam presença, sinais IR e controle do relé com confirmação MQTT. O controle web só aparece no modo real e exige estado e telemetria recentes do ambiente selecionado. A pinagem e os tópicos adicionais estão em [Firmware ESP8266](backend/README.md). A polaridade do relé e os sinais IR ainda exigem validação na bancada.
+
 ### 16.1. Hardware previsto e pinagem
 
 O firmware distribuído usa a placa **NodeMCU v2 com ESP8266** (`nodemcuv2`, plataforma `espressif8266`) no PlatformIO, framework Arduino, sensor **DHT22** e módulo de medição **ZMPT101B**. O projeto original menciona ESP32, mas o arquivo [platformio.ini](backend/platformio.ini) e o código atual [main.cpp](backend/src/main.cpp) compilam para ESP8266. Para usar um ESP32, é necessário portar o firmware e conferir a pinagem e o ADC antes de gravá-lo.
@@ -1483,7 +1485,7 @@ O documento [docs/ISSUE_2.md](docs/ISSUE_2.md) registra a implementação e o es
 
 | Área | Limite atual |
 | --- | --- |
-| Controle de ar-condicionado | Não há transmissor/comando infravermelho, ligar/desligar ou ajuste de temperatura do equipamento. |
+| Controle de ar-condicionado | Há saída de relé e envio IR genérico no firmware; ajuste de temperatura permanece desabilitado até identificar e implementar o protocolo do equipamento. Relé e montagem exigem validação física. |
 | Histórico | Janela curta de amostras; sem relatórios, CSV/PDF ou consulta por período. |
 | Backup | Sem exportação/importação completa; backup automático Android desabilitado. |
 | Regras | Comparação direta, sem histerese, escalonamento, agenda ou tempo mínimo de permanência. |

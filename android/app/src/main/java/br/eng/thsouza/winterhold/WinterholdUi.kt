@@ -124,6 +124,7 @@ private enum class Screen(val label: String, val icon: ImageVector) {
     HOME("Início", Icons.Outlined.Home),
     ENVIRONMENTS("Ambientes", Icons.Outlined.Place),
     HISTORY("Histórico", Icons.Outlined.History),
+    TESTS("Testes", Icons.Outlined.Bolt),
     ALERTS("Alertas", Icons.Outlined.Notifications),
     PEOPLE("Equipe", Icons.Outlined.Groups),
     SETTINGS("Ajustes", Icons.Outlined.Settings)
@@ -164,7 +165,7 @@ fun WinterholdApp(store: DemoStore = remember { DemoStore() }) {
             },
             bottomBar = {
                 NavigationBar(containerColor = Panel) {
-                    listOf(Screen.HOME, Screen.ENVIRONMENTS, Screen.ALERTS, Screen.HISTORY).forEach { item ->
+                    listOf(Screen.HOME, Screen.ENVIRONMENTS, Screen.TESTS, Screen.ALERTS, Screen.HISTORY).forEach { item ->
                         NavigationBarItem(
                             selected = screen == item,
                             onClick = { screen = item },
@@ -181,10 +182,181 @@ fun WinterholdApp(store: DemoStore = remember { DemoStore() }) {
                     onAlerts = { screen = Screen.ALERTS }, onHistory = { screen = Screen.HISTORY }, onEnvironments = { screen = Screen.ENVIRONMENTS })
                 Screen.ENVIRONMENTS -> EnvironmentsScreen(store, modifier)
                 Screen.HISTORY -> HistoryScreen(store, modifier)
+                Screen.TESTS -> PhysicalTestsScreen(store, modifier)
                 Screen.ALERTS -> AlertsScreen(store, modifier)
                 Screen.PEOPLE -> PeopleScreen(store, modifier)
                 Screen.SETTINGS -> SettingsScreen(store, modifier)
             }
+        }
+    }
+}
+
+@Composable
+private fun PhysicalTestsScreen(store: DemoStore, modifier: Modifier) {
+    val deviceIds = (store.environments.keys + DemoCentral.testPresence.keys +
+        DemoCentral.testIrSignals.keys + DemoCentral.testRelayStates.keys)
+        .distinct().sortedBy { store.environments[it]?.name ?: it }
+    var selectedId by remember { mutableStateOf<String?>(null) }
+    val deviceId = selectedId?.takeIf { id -> id in deviceIds }
+        ?: store.selectedDeviceId?.takeIf { id -> id in deviceIds }
+        ?: deviceIds.firstOrNull()
+    val profile = deviceId?.let(store.environments::get)
+    val latest = deviceId?.let { id -> store.liveReadings.firstOrNull { it.deviceId == id } }
+    val presence = deviceId?.let(DemoCentral.testPresence::get)
+    val signal = deviceId?.let(DemoCentral.testIrSignals::get)
+    val relay = deviceId?.let(DemoCentral.testRelayStates::get)
+    val relayConfirmed = deviceId?.let { DemoCentral.canToggleTestRelay(it) } == true
+
+    LazyColumn(modifier, contentPadding = PaddingValues(18.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        item { PageTitle("Testes físicos", "Sensores, receptor IR e relé via MQTT") }
+        item {
+            PanelCard {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Conexão MQTT", color = Muted, modifier = Modifier.weight(1f))
+                        StatusPill(if (DemoCentral.mqttStatus.startsWith("Recebendo")) "ATIVA" else "INDISPONÍVEL",
+                            if (DemoCentral.mqttStatus.startsWith("Recebendo")) Ice else Red)
+                    }
+                    Text(DemoCentral.mqttStatus, color = Muted, fontSize = 12.sp)
+                }
+            }
+        }
+        if (deviceIds.isNotEmpty()) item {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(deviceIds, key = { it }) { id ->
+                    val device = store.environments[id]
+                    FilterChip(selected = id == deviceId,
+                        onClick = { selectedId = id },
+                        label = { Text(if (device == null) id else "${environmentIcon(device.icon)} ${device.name}") })
+                }
+            }
+        }
+        if (deviceId == null) {
+            item {
+                PanelCard {
+                    Text("Aguardando o primeiro pacote MQTT de um dispositivo. Confira se a central está ativa e se o ESP usa as mesmas credenciais da tela Ajustes.",
+                        color = Muted)
+                }
+            }
+        } else {
+            item {
+                Text("Dispositivo: ${profile?.name ?: deviceId} · $deviceId",
+                    color = Muted, fontSize = 12.sp)
+            }
+            item {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    TestMetricCard("Temperatura", formatValue(latest?.temperature), "°C",
+                        Icons.Outlined.Thermostat, Modifier.weight(1f))
+                    TestMetricCard("Umidade", formatValue(latest?.humidity), "%",
+                        Icons.Outlined.WaterDrop, Modifier.weight(1f))
+                }
+            }
+            item {
+                PanelCard {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Sensor de presença", fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f))
+                            StatusPill(
+                                when (presence?.first) {
+                                    true -> "PRESENÇA DETECTADA"
+                                    false -> "SEM PRESENÇA"
+                                    null -> "AGUARDANDO"
+                                },
+                                when (presence?.first) {
+                                    true -> Ice
+                                    false -> Muted
+                                    null -> Amber
+                                }
+                            )
+                        }
+                        Text(presence?.second?.let { "Última alteração: ${timeOf(it)}" }
+                            ?: "Nenhum estado de presença recebido.", color = Muted, fontSize = 12.sp)
+                    }
+                }
+            }
+            item {
+                PanelCard {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Sinal do controle de ar", fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f))
+                            StatusPill(if (signal == null) "AGUARDANDO IR" else "CAPTURADO",
+                                if (signal == null) Amber else Ice)
+                        }
+                        if (signal == null) {
+                            Text("Aponte o controle para o receptor. O protocolo decodificado aparecerá aqui.",
+                                color = Muted, fontSize = 12.sp)
+                        } else {
+                            SelectionContainer {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    LinkRow("Protocolo", signal.protocol)
+                                    LinkRow("Tamanho", "${signal.bits} bits")
+                                    LinkRow("Repetição", if (signal.repeat) "Sim" else "Não")
+                                    Text(if (signal.code.startsWith("0x")) "Valor" else "Estado (hex)",
+                                        color = Muted, fontSize = 12.sp)
+                                    Text(signal.code, color = Ice, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+                                    Text("Recebido às ${timeOf(signal.receivedAt)}",
+                                        color = Muted, fontSize = 11.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            item {
+                PanelCard {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Relé", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                            StatusPill(if (relayConfirmed) relay?.first ?: "SEM CONFIRMAÇÃO" else "ESTADO DESATUALIZADO",
+                                when {
+                                    !relayConfirmed -> Amber
+                                    relay?.first == "HIGH" -> Ice
+                                    relay?.first == "LOW" -> Muted
+                                    else -> Amber
+                                })
+                        }
+                        Button(
+                            onClick = { DemoCentral.toggleTestRelay(deviceId) },
+                            enabled = relayConfirmed,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(if (!relayConfirmed) "Aguardando confirmação do relé"
+                                else if (relay?.first == "HIGH") "Alternar relé para LOW"
+                                else "Alternar relé para HIGH")
+                        }
+                        if (!relayConfirmed) Text(
+                            "Aguardando estado recente do relé e telemetria antes de permitir a alternância.",
+                            color = Muted, fontSize = 12.sp)
+                        if (DemoCentral.testCommandStatus.isNotEmpty()) {
+                            Text(DemoCentral.testCommandStatus, color = Muted, fontSize = 12.sp)
+                        }
+                        if (relay != null) {
+                            Text("Última confirmação: ${timeOf(relay.second)}",
+                                color = Muted, fontSize = 11.sp)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TestMetricCard(
+    label: String,
+    value: String,
+    unit: String,
+    icon: ImageVector,
+    modifier: Modifier = Modifier
+) {
+    PanelCard(modifier) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(icon, contentDescription = null, tint = Ice)
+            Text(label, color = Muted, fontSize = 12.sp)
+            Text("$value $unit", fontWeight = FontWeight.Bold, fontSize = 21.sp)
         }
     }
 }
@@ -316,6 +488,7 @@ private fun HomeScreen(store: DemoStore, modifier: Modifier,
                 }
             }
         }
+        if (store.liveMode) item { AirConditionerControls(store) }
         item {
             PanelCard {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -328,8 +501,67 @@ private fun HomeScreen(store: DemoStore, modifier: Modifier,
         item { SectionTitle("Eventos recentes", "Ver todos", onAlerts) }
         items(store.events.filter { if (store.liveMode) !it.simulated && it.deviceId == store.selectedDeviceId else it.simulated && it.deviceId == store.selectedDemoId }
             .take(2), key = { it.id }) { event -> EventCard(event, store, compact = true) }
-        item { Text("A central monitora e registra; nenhum comando é enviado ao ar-condicionado.",
+        item { Text("A saída do relé depende da montagem e da polaridade do módulo. O envio IR de temperatura ficará disponível após identificar o protocolo do controle.",
             color = Muted, fontSize = 11.sp) }
+    }
+}
+
+@Composable
+private fun AirConditionerControls(store: DemoStore) {
+    var targetTemperature by remember { mutableStateOf(24f) }
+    val deviceId = store.selectedDeviceId
+    val relay = deviceId?.let(DemoCentral.testRelayStates::get)
+    val relayConfirmed = deviceId?.let { DemoCentral.canToggleTestRelay(it) } == true
+
+    PanelCard {
+        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            SectionTitle("Controle do ar-condicionado")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Saída do relé", color = Muted, modifier = Modifier.weight(1f))
+                StatusPill(
+                    if (relayConfirmed) relay?.first ?: "AGUARDANDO" else "SEM ESTADO ATUAL",
+                    if (relayConfirmed) {
+                        if (relay?.first == "HIGH") Ice else Muted
+                    } else Amber
+                )
+            }
+            Button(
+                onClick = { deviceId?.let { DemoCentral.toggleTestRelay(it) } },
+                enabled = relayConfirmed,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(when {
+                    deviceId == null -> "Aguardando dispositivo"
+                    !relayConfirmed -> "Aguardando confirmação do relé"
+                    relay?.first == "HIGH" -> "Definir saída LOW"
+                    else -> "Definir saída HIGH"
+                })
+            }
+            if (deviceId != null && !relayConfirmed) {
+                Text("O controle só é liberado após receber estado do relé e telemetria recentes do ESP.",
+                    color = Muted, fontSize = 12.sp)
+            }
+            DemoCentral.testCommandStatus.takeIf { it.isNotBlank() }?.let {
+                Text(it, color = Muted, fontSize = 12.sp)
+            }
+
+            HorizontalDivider(color = Color(0xFF36515A))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Temperatura desejada", color = Muted, modifier = Modifier.weight(1f))
+                Text("${targetTemperature.toInt()} °C", color = Ice, fontWeight = FontWeight.Bold)
+            }
+            Slider(
+                value = targetTemperature,
+                onValueChange = { targetTemperature = it },
+                valueRange = 16f..30f,
+                steps = 13
+            )
+            Button(onClick = {}, enabled = false, modifier = Modifier.fillMaxWidth()) {
+                Text("Enviar temperatura por IR")
+            }
+            Text("Envio IR indisponível até identificar o protocolo do controle do ar.",
+                color = Muted, fontSize = 12.sp)
+        }
     }
 }
 

@@ -1,6 +1,7 @@
 package br.eng.thsouza.winterhold
 
 import android.util.Log
+import org.json.JSONObject
 import java.io.DataInputStream
 import java.io.OutputStream
 import java.net.InetAddress
@@ -8,18 +9,22 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.security.MessageDigest
-import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.Semaphore
 import kotlin.concurrent.thread
 
-/** MQTT 3.1.1 QoS 0 publisher endpoint for the ESP firmware, not a general-purpose broker. */
+/** Small MQTT 3.1.1 QoS 0 broker for the local ESP devices and MQTT test clients. */
 internal class MqttIngress(
     private val secret: String,
     private val onReading: (Reading) -> Unit,
-    private val port: Int = 1883
+    private val port: Int = 1883,
+    private val onPresence: (String, Boolean, Long) -> Unit = { _, _, _ -> },
+    private val onIrSignal: (IrSignal) -> Unit = {},
+    private val onRelayState: (String, String, Long) -> Unit = { _, _, _ -> }
 ) {
     private val slots = Semaphore(8)
-    private val clients = Collections.synchronizedSet(mutableSetOf<Socket>())
+    private val clients = ConcurrentHashMap<String, Client>()
     private lateinit var listener: ServerSocket
 
     fun start() {
@@ -31,12 +36,20 @@ internal class MqttIngress(
             while (!listener.isClosed) {
                 try {
                     val socket = listener.accept()
-                    if (!slots.tryAcquire()) { socket.close(); continue }
-                    clients.add(socket)
+                    if (!slots.tryAcquire()) {
+                        socket.close()
+                        continue
+                    }
                     thread(name = "winterhold-mqtt-client", isDaemon = true) {
-                        try { socket.use(::serve) }
-                        catch (error: Exception) { Log.d("WinterholdMQTT", "Cliente encerrado", error) }
-                        finally { clients.remove(socket); slots.release() }
+                        var connected: Client? = null
+                        try {
+                            socket.use { connected = serve(it) }
+                        } catch (error: Exception) {
+                            Log.d("WinterholdMQTT", "Cliente encerrado", error)
+                        } finally {
+                            connected?.let { clients.remove(it.id, it) }
+                            slots.release()
+                        }
                     }
                 } catch (_: Exception) {
                     if (listener.isClosed) return@thread
@@ -47,50 +60,210 @@ internal class MqttIngress(
 
     fun stop() {
         if (::listener.isInitialized) listener.close()
-        synchronized(clients) { clients.toList().forEach { runCatching { it.close() } } }
+        clients.values.toList().forEach { client ->
+            clients.remove(client.id, client)
+            runCatching { client.socket.close() }
+        }
     }
 
-    private fun serve(socket: Socket) {
+    fun publish(topic: String, payload: ByteArray): Int {
+        require(topic.isNotEmpty() && topic.none { it == '+' || it == '#' }) { "Tópico MQTT inválido" }
+        require(payload.size <= 2040) { "Payload MQTT muito grande" }
+        val frame = publishFrame(topic, payload)
+        var delivered = 0
+        clients.values.toList().filter { client ->
+            client.subscriptions.any { matches(it, topic) }
+        }.forEach { subscriber ->
+            try {
+                subscriber.send(frame)
+                delivered++
+            } catch (error: Exception) {
+                Log.d("WinterholdMQTT", "Assinante desconectado durante publicação", error)
+                if (clients.remove(subscriber.id, subscriber)) {
+                    runCatching { subscriber.socket.close() }
+                }
+            }
+        }
+        return delivered
+    }
+
+    private fun serve(socket: Socket): Client? {
         socket.soTimeout = 45_000
         val input = DataInputStream(socket.getInputStream())
         val output = socket.getOutputStream()
-        val connect = readPacket(input) ?: return
-        if (connect.first != 0x10) return
+        val connect = readPacket(input) ?: return null
+        if (connect.first != 0x10) return null
         val connection = Cursor(connect.second)
+        var clientId = ""
         val code = try {
             val protocol = connection.string()
             val level = connection.byte()
             val flags = connection.byte()
-            connection.short() // keep alive
-            val clientId = connection.string()
-            require(protocol == "MQTT" && level == 4 && (flags and 0xC4) == 0xC0)
-            require(clientId.matches(Regex("[A-Za-z0-9_-]{1,40}")))
+            connection.short()
+            clientId = connection.string()
             val username = connection.string()
             val password = connection.string()
             require(connection.remaining() == 0)
+            require(protocol == "MQTT" && level == 4 && flags == 0xC2)
+            require(clientId.matches(Regex("[A-Za-z0-9_-]{1,40}")))
             if (username == "winterhold" && MessageDigest.isEqual(
                     password.toByteArray(Charsets.UTF_8), secret.toByteArray(Charsets.UTF_8))) 0 else 4
-        } catch (_: Exception) { 2 }
+        } catch (_: Exception) {
+            2
+        }
         output.write(byteArrayOf(0x20, 0x02, 0x00, code.toByte()))
         output.flush()
-        if (code != 0) return
+        if (code != 0) return null
+
+        val client = Client(clientId, socket, output)
+        clients.put(clientId, client)?.let { previous ->
+            clients.remove(clientId, previous)
+            runCatching { previous.socket.close() }
+        }
+
+        try {
         while (true) {
-            val packet = readPacket(input) ?: return
-            when {
-                packet.first == 0xC0 && packet.second.isEmpty() -> {
-                    output.write(byteArrayOf(0xD0.toByte(), 0x00)); output.flush()
+            val packet = readPacket(input) ?: return client
+            when (packet.first ushr 4) {
+                3 -> handlePublish(packet.first, packet.second)
+                8 -> handleSubscribe(packet.first, packet.second, client)
+                12 -> {
+                    if (packet.first != 0xC0 || packet.second.isNotEmpty()) return client
+                    client.send(byteArrayOf(0xD0.toByte(), 0x00))
                 }
-                packet.first == 0xE0 && packet.second.isEmpty() -> return
-                packet.first == 0x30 -> {
-                    val message = Cursor(packet.second)
-                    val topic = message.string()
-                    val payload = message.rest()
-                    try { onReading(EspTelemetry.decode(topic, payload)) }
-                    catch (error: Exception) { Log.w("WinterholdMQTT", "Leitura rejeitada: ${error.message}") }
-                }
-                else -> return // QoS > 0, subscriptions and unsupported MQTT commands are rejected.
+                14 -> return client
+                else -> return client
             }
         }
+        } finally {
+            clients.remove(client.id, client)
+        }
+    }
+
+    private fun handlePublish(header: Int, payload: ByteArray) {
+        val qos = (header ushr 1) and 0x03
+        if (qos != 0) throw IllegalArgumentException("Apenas MQTT QoS 0 é suportado")
+        val message = Cursor(payload)
+        val topic = message.string()
+        require(topic.isNotEmpty() && topic.none { it == '+' || it == '#' }) { "Tópico inválido" }
+        val body = message.rest()
+
+        val deviceId = Regex("winterhold/([A-Za-z0-9_-]{1,40})/(.+)").matchEntire(topic)
+            ?.groupValues?.get(1)
+        val route = Regex("winterhold/[A-Za-z0-9_-]{1,40}/(.+)").matchEntire(topic)
+            ?.groupValues?.get(1)
+        try {
+            when (route) {
+                "leituras" -> {
+                    onReading(EspTelemetry.decode(topic, body))
+                    val relayState = JSONObject(body.toString(Charsets.UTF_8)).optString("rele")
+                    if (relayState.isNotEmpty()) {
+                        require(relayState == "HIGH" || relayState == "LOW") { "Estado do relé inválido" }
+                        onRelayState(requireNotNull(deviceId), relayState, System.currentTimeMillis())
+                    }
+                }
+                "presenca" -> {
+                    require(body.size in 1..512) { "Payload de presença inválido" }
+                    val json = JSONObject(body.toString(Charsets.UTF_8))
+                    require(json.getString("device_id") == deviceId) { "ID de presença divergente" }
+                    val presence = json.get("presence")
+                    require(presence is Boolean) { "Presença deve ser boolean" }
+                    onPresence(requireNotNull(deviceId), presence, System.currentTimeMillis())
+                }
+                "ir/recebido" -> {
+                    require(body.size in 1..1024) { "Payload IR inválido" }
+                    val json = JSONObject(body.toString(Charsets.UTF_8))
+                    require(json.getString("device_id") == deviceId) { "ID IR divergente" }
+                    val protocol = json.getString("protocol")
+                    require(protocol.isNotBlank() && protocol.length <= 40) { "Protocolo IR inválido" }
+                    val bits = json.getInt("bits")
+                    require(bits in 0..1024) { "Tamanho IR inválido" }
+                    require(json.has("value") || json.has("state")) { "Código IR ausente" }
+                    val code = if (json.has("state")) json.getString("state") else json.getString("value")
+                    require(code.length <= 512) { "Código IR muito longo" }
+                    onIrSignal(IrSignal(requireNotNull(deviceId), protocol, bits, code,
+                        json.optBoolean("repeat", false), System.currentTimeMillis()))
+                }
+                "rele/estado" -> {
+                    val state = body.toString(Charsets.UTF_8)
+                    require(state == "HIGH" || state == "LOW") { "Estado do relé inválido" }
+                    onRelayState(requireNotNull(deviceId), state, System.currentTimeMillis())
+                }
+            }
+        } catch (error: Exception) {
+            Log.w("WinterholdMQTT", "Mensagem MQTT rejeitada: ${error.message}")
+        }
+
+        publish(topic, body)
+    }
+
+    private fun handleSubscribe(header: Int, payload: ByteArray, client: Client) {
+        require(header == 0x82) { "Pacote SUBSCRIBE inválido" }
+        val subscription = Cursor(payload)
+        val packetId = subscription.short()
+        require(packetId != 0) { "Identificador SUBSCRIBE inválido" }
+        val granted = ArrayList<Byte>()
+        while (subscription.remaining() > 0) {
+            val filter = subscription.string()
+            val qos = subscription.byte()
+            if (qos != 0 || !validFilter(filter)) {
+                granted.add(0x80.toByte())
+            } else {
+                client.subscriptions.add(filter)
+                granted.add(0x00)
+            }
+        }
+        require(granted.isNotEmpty()) { "SUBSCRIBE sem tópicos" }
+        val response = byteArrayOf(0x90.toByte(), (2 + granted.size).toByte(),
+            (packetId ushr 8).toByte(), packetId.toByte()) + granted.toByteArray()
+        client.send(response)
+    }
+
+    private fun validFilter(filter: String): Boolean {
+        if (filter.isEmpty()) return false
+        val levels = filter.split('/')
+        return levels.withIndex().all { (index, level) ->
+            when {
+                level == "#" -> index == levels.lastIndex
+                level.contains('#') -> false
+                level == "+" -> true
+                level.contains('+') -> false
+                else -> true
+            }
+        }
+    }
+
+    private fun matches(filter: String, topic: String): Boolean {
+        val filters = filter.split('/')
+        val topics = topic.split('/')
+        for (index in filters.indices) {
+            if (filters[index] == "#") return true
+            if (index >= topics.size) return false
+            if (filters[index] != "+" && filters[index] != topics[index]) return false
+        }
+        return filters.size == topics.size
+    }
+
+    private fun publishFrame(topic: String, payload: ByteArray): ByteArray {
+        val topicBytes = topic.toByteArray(Charsets.UTF_8)
+        val body = byteArrayOf((topicBytes.size ushr 8).toByte(), topicBytes.size.toByte()) +
+            topicBytes + payload
+        return frame(0x30, body)
+    }
+
+    private fun frame(header: Int, payload: ByteArray): ByteArray {
+        require(payload.size <= 2048) { "Pacote MQTT muito grande" }
+        val output = java.io.ByteArrayOutputStream(payload.size + 4)
+        output.write(header)
+        var remaining = payload.size
+        do {
+            var digit = remaining % 128
+            remaining /= 128
+            if (remaining > 0) digit = digit or 0x80
+            output.write(digit)
+        } while (remaining > 0)
+        output.write(payload)
+        return output.toByteArray()
     }
 
     private fun readPacket(input: DataInputStream): Pair<Int, ByteArray>? {
@@ -110,10 +283,25 @@ internal class MqttIngress(
         throw IllegalArgumentException("Tamanho MQTT inválido")
     }
 
+    private class Client(val id: String, val socket: Socket, private val output: OutputStream) {
+        val subscriptions = CopyOnWriteArraySet<String>()
+        private val outputLock = Any()
+
+        fun send(packet: ByteArray) {
+            synchronized(outputLock) {
+                output.write(packet)
+                output.flush()
+            }
+        }
+    }
+
     private class Cursor(private val bytes: ByteArray) {
         private var index = 0
         fun remaining() = bytes.size - index
-        fun byte(): Int { require(remaining() >= 1); return bytes[index++].toInt() and 255 }
+        fun byte(): Int {
+            require(remaining() >= 1)
+            return bytes[index++].toInt() and 255
+        }
         fun short() = (byte() shl 8) or byte()
         fun string(): String {
             val length = short()
@@ -123,3 +311,12 @@ internal class MqttIngress(
         fun rest() = bytes.copyOfRange(index, bytes.size)
     }
 }
+
+internal data class IrSignal(
+    val deviceId: String,
+    val protocol: String,
+    val bits: Int,
+    val code: String,
+    val repeat: Boolean,
+    val receivedAt: Long
+)

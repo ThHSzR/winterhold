@@ -9,6 +9,7 @@ import android.os.Looper
 import android.os.StatFs
 import android.os.SystemClock
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
@@ -37,6 +38,17 @@ object DemoCentral {
     private val main = Handler(Looper.getMainLooper())
     private var server: DemoHttpServer? = null
     private var mqtt: MqttIngress? = null
+    private val mqttCommandExecutor = Executors.newSingleThreadExecutor()
+    val testPresence = mutableStateMapOf<String, Pair<Boolean, Long>>()
+    internal val testIrSignals = mutableStateMapOf<String, IrSignal>()
+    val testRelayStates = mutableStateMapOf<String, Pair<String, Long>>()
+    private val relayStateRequiredAfter = mutableStateMapOf<String, Long>()
+    var testCommandStatus by mutableStateOf("")
+        private set
+    var testCommandPending by mutableStateOf(false)
+        private set
+    private var relayCommandSequence = 0
+    private var expectedRelayState: Pair<String, String>? = null
     var mqttStatus by mutableStateOf("MQTT aguardando inicialização")
         private set
     var mqttSecret by mutableStateOf("")
@@ -111,6 +123,99 @@ object DemoCentral {
     fun dispatchPending() { delivery?.dispatch(store, store.events) }
     fun sendTest(event: AlertEvent) { delivery?.dispatchTest(store, event) }
 
+    fun canToggleTestRelay(deviceId: String): Boolean {
+        val now = System.currentTimeMillis()
+        val relayAt = testRelayStates[deviceId]?.second ?: return false
+        val telemetryAt = store.lastSeen[deviceId] ?: return false
+        return mqttStatus.startsWith("Recebendo") &&
+            !testCommandPending &&
+            (relayStateRequiredAfter[deviceId]?.let { relayAt >= it } ?: true) &&
+            now - relayAt in 0..15_000L &&
+            now - telemetryAt in 0..15_000L
+    }
+
+    fun toggleTestRelay(deviceId: String) {
+        require(deviceId.matches(Regex("[A-Za-z0-9_-]{1,40}"))) { "Identificador do dispositivo inválido" }
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            main.post { toggleTestRelay(deviceId) }
+            return
+        }
+        val broker = mqtt
+        if (broker == null) {
+            testCommandStatus = "MQTT indisponível; inicie a central para enviar comandos."
+            return
+        }
+        val currentRelay = testRelayStates[deviceId]
+        val telemetryAt = store.lastSeen[deviceId]
+        val now = System.currentTimeMillis()
+        if (!mqttStatus.startsWith("Recebendo") || currentRelay == null || telemetryAt == null ||
+            (relayStateRequiredAfter[deviceId]?.let { currentRelay.second >= it } == false) ||
+            now - currentRelay.second !in 0..15_000L ||
+            now - telemetryAt !in 0..15_000L) {
+            testCommandStatus = "Estado do relé ou telemetria desatualizados; aguardando confirmação recente do dispositivo."
+            return
+        }
+        if (testCommandPending) {
+            testCommandStatus = "Aguarde a confirmação do comando anterior."
+            return
+        }
+        val high = currentRelay.first == "LOW"
+        val value = if (high) "HIGH" else "LOW"
+        val sequence = ++relayCommandSequence
+        expectedRelayState = deviceId to value
+        val commandStartedAt = System.currentTimeMillis()
+        relayStateRequiredAfter[deviceId] = commandStartedAt
+        testCommandPending = true
+        testCommandStatus = "Enviando comando para $deviceId…"
+        mqttCommandExecutor.execute {
+            val result = runCatching {
+                val topic = "winterhold/$deviceId/rele/set"
+                val clients = broker.publish(topic, value.toByteArray(Charsets.UTF_8))
+                require(clients > 0) { "Nenhum dispositivo inscrito em $topic" }
+                Unit
+            }
+            main.post {
+                if (relayCommandSequence != sequence) return@post
+                result.fold(
+                    {
+                        if (expectedRelayState == (deviceId to value)) {
+                            testCommandStatus = "Comando $value enviado para $deviceId; aguardando confirmação do relé."
+                            main.postDelayed({
+                                if (relayCommandSequence == sequence && testCommandPending) {
+                                    expectedRelayState = null
+                                    relayStateRequiredAfter[deviceId] = System.currentTimeMillis()
+                                    testCommandPending = false
+                                    testCommandStatus = "Comando enviado, mas o ESP não confirmou o estado do relé."
+                                }
+                            }, 5_000)
+                        }
+                    },
+                    {
+                        relayStateRequiredAfter[deviceId] = System.currentTimeMillis()
+                        expectedRelayState = null
+                        testCommandPending = false
+                        testCommandStatus = "Falha ao enviar comando: ${it.message ?: "erro MQTT"}"
+                    }
+                )
+            }
+        }
+    }
+
+    private fun recordRelayState(deviceId: String, state: String, receivedAt: Long) {
+        testRelayStates[deviceId] = state to receivedAt
+        val requiredAfter = relayStateRequiredAfter[deviceId]
+        if (requiredAfter != null && receivedAt >= requiredAfter) {
+            if (expectedRelayState == (deviceId to state)) {
+                relayStateRequiredAfter.remove(deviceId)
+                expectedRelayState = null
+                testCommandPending = false
+                testCommandStatus = "Relé confirmado em $state."
+            } else if (expectedRelayState == null) {
+                relayStateRequiredAfter.remove(deviceId)
+            }
+        }
+    }
+
     fun ensureStarted(context: Context) {
         prepare(context)
         EmbeddedBridge.ensureStarted()
@@ -135,8 +240,14 @@ object DemoCentral {
         try {
             mqtt = MqttIngress(mqttSecret, { reading ->
                 main.post { runCatching { store.ingest(reading); delivery?.dispatch(store, store.events); save() } }
+            }, onPresence = { deviceId, detected, receivedAt ->
+                main.post { testPresence[deviceId] = detected to receivedAt }
+            }, onIrSignal = { signal ->
+                main.post { testIrSignals[signal.deviceId] = signal }
+            }, onRelayState = { deviceId, state, receivedAt ->
+                main.post { recordRelayState(deviceId, state, receivedAt) }
             }).also { it.start() }
-            mqttStatus = "Recebendo MQTT na porta 1883"
+            mqttStatus = "Recebendo MQTT local (telemetria e comandos) na porta 1883"
         } catch (error: Exception) {
             mqttStatus = "MQTT indisponível: ${error.message}"
         }
@@ -404,6 +515,17 @@ internal class DemoHttpServer(
                     .put("temperatureMin", profile.temperatureMin).put("temperatureMax", profile.temperatureMax)
                     .put("humidityMin", profile.humidityMin).put("humidityMax", profile.humidityMax)
                     .put("voltageMin", profile.voltageMin).put("voltageMax", profile.voltageMax)) }))
+            .put("relayControl", store.selectedDeviceId?.takeIf { store.liveMode }?.let { id -> JSONObject()
+                .put("deviceId", id)
+                .put("state", DemoCentral.testRelayStates[id]?.first ?: JSONObject.NULL)
+                .put("available", DemoCentral.canToggleTestRelay(id))
+                .put("pending", DemoCentral.testCommandPending)
+                .put("status", DemoCentral.testCommandStatus)
+                .put("presence", DemoCentral.testPresence[id]?.first ?: JSONObject.NULL)
+                .put("ir", DemoCentral.testIrSignals[id]?.let { signal -> JSONObject()
+                    .put("protocol", signal.protocol).put("bits", signal.bits)
+                    .put("code", signal.code).put("repeat", signal.repeat) } ?: JSONObject.NULL)
+            } ?: JSONObject.NULL)
             .put("mqttAvailable", DemoCentral.mqttStatus.startsWith("Recebendo"))
             .put("settings", DeliverySettings(context).let { settings -> JSONObject()
                 .put("smtpHost", settings.smtpHost).put("smtpUser", settings.smtpUser).put("smtpFrom", settings.smtpFrom)
@@ -425,6 +547,12 @@ internal class DemoHttpServer(
                 "esp" -> true; "demo" -> false
                 else -> throw IllegalArgumentException("Modo inválido")
             }; if (!store.liveMode) store.simulationRunning = true }
+            "toggleRelay" -> {
+                val id = action.getString("id")
+                require(store.liveMode && id == store.selectedDeviceId) { "Selecione um dispositivo real" }
+                require(DemoCentral.canToggleTestRelay(id)) { "Estado do relé indisponível ou desatualizado" }
+                DemoCentral.toggleTestRelay(id)
+            }
             "selectedDevice" -> {
                 val id = action.getString("value")
                 store.selectEnvironment(id)

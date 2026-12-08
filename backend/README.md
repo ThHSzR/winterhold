@@ -1,16 +1,40 @@
 # Firmware ESP8266
 
-Firmware PlatformIO para **ESP8266/NodeMCU v2**: lê um DHT22 e um módulo ZMPT101B e publica as amostras por MQTT. O projeto conceitual menciona ESP32, mas o código atual importa `ESP8266WiFi.h` e usa o ambiente `nodemcuv2` no [PlatformIO](platformio.ini). Um ESP32 precisa de um port do firmware e de nova validação de pinos/ADC.
+Firmware PlatformIO para **ESP8266/NodeMCU v2** com DHT22, ZMPT101B, HC-SR501, emissor IR, receptor IR e relé. O celular Android executa a central e o broker MQTT local: não é necessário broker externo, assinatura paga ou computador dedicado. O dispositivo e o celular precisam estar na mesma rede Wi-Fi.
 
-## Configuracao
+## Configuração
 
-Edite `include/config.h` localmente antes de compilar: preencha `WIFI_SSID` e `WIFI_PASSWORD`, o **IP do celular Android** em `MQTT_HOST`, a chave copiada em **Ajustes → ESP32 / MQTT** no campo `MQTT_PASSWORD` e um `DEVICE_ID` único. Mantenha `MQTT_PORT = 1883` e `MQTT_USER = winterhold`. Os valores versionados são apenas exemplos e não conectam a uma rede. Cada ESP8266 pode usar a mesma central com um `DEVICE_ID` diferente. O tópico é `winterhold/<DEVICE_ID>/leituras`; o APK recebe as publicações diretamente como endpoint MQTT 3.1.1 QoS 0. Não inclua senhas ou chaves reais em commits. Credenciais publicadas anteriormente permanecem no histórico Git: troque a senha do Wi-Fi e trate a chave MQTT como exposta. A versão atual não oferece rotação da chave MQTT na interface; a mudança exige planejamento para a central e os dispositivos.
+Edite `include/config.h`: configure `WIFI_SSID`, `WIFI_PASSWORD`, o IP do celular em `MQTT_HOST`, a chave mostrada em **Ajustes → ESP32 / MQTT** em `MQTT_PASSWORD` e um `DEVICE_ID` único. Mantenha `MQTT_PORT = 1883`, `MQTT_USER = "winterhold"` e o prefixo `winterhold`. Os valores versionados são exemplos. Não publique credenciais reais no Git.
 
-Pinos padrao para NodeMCU v2: DHT22 no GPIO 4 (D2) e saida analogica do ZMPT101B no unico ADC, A0. Confirme a pinagem e a faixa aceita por A0 na sua placa antes de ligar os sensores. O firmware publica a cada 1 segundo. O DHT22 e lido a cada 2 segundos, limite recomendado pelo sensor; por isso, a leitura de temperatura e umidade se repete em publicacoes alternadas.
+O firmware suporta os tópicos:
 
-A tensao RMS e calculada a cada publicacao, usando uma janela de amostragem de 200 ms. Os 50/60 Hz correspondem a frequencia da forma de onda da rede, nao a frequencia necessaria de publicacao: essa janela cobre varios ciclos. A atualizacao de 1 Hz permite acompanhar variacoes lentas, mas pode nao registrar transitórios mais curtos que um segundo.
+| Tópico | Direção | Payload |
+| --- | --- | --- |
+| `winterhold/<id>/leituras` | ESP → central | JSON com `device_id`, `timestamp`, `temperatura_c`, `umidade_pct`, `tensao_rms_v` (valor calibrado ou `null`) e `rele` (`HIGH`/`LOW`) para manter o estado sincronizado. |
+| `winterhold/<id>/presenca` | ESP → central | `{"device_id":"<id>","presence":true}` ou `false`; publicado ao conectar e quando o HC-SR501 muda de estado. |
+| `winterhold/<id>/ir/recebido` | ESP → assinantes | JSON com `protocol`, `bits`, `repeat` e `value` hexadecimal ou `state` hexadecimal para protocolos de ar-condicionado. |
+| `winterhold/<id>/rele/set` | cliente → ESP | Texto `HIGH` ou `LOW`, aplicado diretamente ao GPIO do relé. |
+| `winterhold/<id>/rele/estado` | ESP → assinantes | Texto `HIGH` ou `LOW`, publicado após receber o comando. |
+| `winterhold/<id>/ir/enviar` | cliente → ESP | JSON `{"protocol":"NEC","bits":32,"value":"0x20DF10EF","repeat":0}`; para estado de ar-condicionado use `{"protocol":"PROTOCOLO","state":"HEX_BYTES"}`. |
 
-O campo `ZMPT_CALIBRATION` deve ser ajustado antes de usar a tensao medida. Compare a leitura RMS bruta do ADC com um instrumento de referencia em um ensaio supervisionado e use `tensao_referencia / rms_bruto_do_adc` como fator inicial. Com o fator em zero, `tensao_rms_v` e publicado como `null`.
+O controle do relé está disponível na tela Testes do APK e no painel web em modo real. A interface mostra os níveis elétricos HIGH e LOW; a polaridade e o estado físico da carga dependem da montagem. O botão fica bloqueado sem estado e telemetria recentes ou enquanto aguarda confirmação. O controle de temperatura IR continua desabilitado até identificar o protocolo do equipamento.
+
+O broker aceita conexões MQTT 3.1.1 com usuário `winterhold` e a chave do APK. Use um cliente MQTT na mesma rede para publicar os comandos ou assinar os tópicos de presença e IR. O tráfego MQTT é TCP sem TLS; mantenha-o em uma rede confiável.
+
+## Pinagem para protoboard
+
+| Módulo | NodeMCU v2 |
+| --- | --- |
+| DHT22, dados | GPIO 4 (D2) |
+| ZMPT101B, saída analógica | A0 (confira a faixa elétrica da placa) |
+| HC-SR501, saída | GPIO 12 (D6) |
+| Receptor IR, saída | GPIO 14 (D5) |
+| Relé, entrada lógica | GPIO 13 (D7) |
+| LED IR, sinal do driver | GPIO 5 (D1) |
+
+Una os GNDs dos módulos e alimente cada módulo dentro das especificações. O sinal OUT do HC-SR501 deve ser compatível com 3,3 V do ESP8266. O VIN de 5 V alimenta a bobina/módulo do relé; a base do transistor é controlada pelo GPIO 13. Não deixe 5 V chegar a um GPIO. Não conecte o LED IR diretamente ao GPIO: use transistor/driver e resistor limitador. Inicialmente a saída do relé fica em `LOW`; confirme a polaridade do seu módulo antes de energizá-lo. Para os primeiros testes, use apenas carga de baixa tensão isolada; não comute rede elétrica na protoboard. O receptor IR deve ser um módulo demodulador compatível com 3,3 V.
+
+O DHT22 é lido a cada 2 segundos e as leituras são publicadas a cada segundo. A tensão RMS usa uma janela de 200 ms no ADC; ajuste `ZMPT_CALIBRATION` usando uma referência. Com o fator em zero, `tensao_rms_v` é `null`. O campo `rele` leva o estado HIGH/LOW atual em cada leitura, mantendo o painel sincronizado; o tópico de estado dedicado também é publicado ao conectar e após cada comando. O PIR publica o estado inicial após a conexão e cada mudança de presença.
 
 ## Compilar e gravar
 
@@ -22,12 +46,8 @@ pio run -d backend -t upload
 pio device monitor -d backend
 ```
 
-No Linux, a NodeMCU conectada deve aparecer como `/dev/ttyUSB0` (ou outro numero). Se `pio device list` nao mostrar `/dev/ttyUSB*`, confira o cabo de dados e a conexao USB; nao use `/dev/ttyS0`, que normalmente e uma porta serial interna. Instale tambem as regras udev recomendadas pelo PlatformIO se houver erro de permissao.
+O ambiente é `nodemcuv2`. Confirme a porta serial USB usada pela placa antes de gravar. Dependências: DHT sensor library, Adafruit Unified Sensor, PubSubClient, IRremoteESP8266 e ArduinoJson.
 
-O JSON publicado usa `device_id`, `timestamp` UTC, `temperatura_c`, `umidade_pct` e `tensao_rms_v`. Leituras invalidas aparecem como `null`; sem sincronizacao de horario, `timestamp` tambem e `null`.
+Para validar na bancada, inicie a central no APK, desative **Ajustes → Usar leituras fictícias** para ver a telemetria, e conecte o ESP ao mesmo Wi-Fi. Copie a chave MQTT da tela de ajustes. Um cliente MQTT conectado ao IP do celular na porta 1883 pode publicar, por exemplo, `HIGH` em `winterhold/sala-01/rele/set` e assinar `winterhold/sala-01/ir/recebido`.
 
-O APK é a central e escuta MQTT diretamente na porta 1883, sem broker externo ou Termux. Desative **Ajustes → Usar leituras fictícias** para ver as leituras dos ESP8266 no modo real, no APK e na web `https://IP_DO_CELULAR:8792/`. Entre com usuário e senha cadastrados no celular e confira a impressão do certificado. A central sempre usa a hora de recebimento do Android, independentemente do `timestamp` enviado pelo firmware; valores nulos não geram alerta para aquela medida. Este firmware ainda não tem fila local: leituras feitas enquanto Wi-Fi ou MQTT estiver desconectado não são reenviadas.
-
-Veja o [manual completo](../README.md) para regras de validação, ambientes, alertas, acesso web e diagnóstico.
-
-Antes de ligar o modulo a rede eletrica, valide isolamento, alimentacao, protecao e faixa do sinal no ADC do ESP8266. A entrada A0 nao pode receber tensao acima do limite da placa.
+Sem Wi-Fi/MQTT, as mensagens não ficam em fila e não serão reenviadas. Veja o [manual completo](../README.md) para a operação do APK, alertas e diagnóstico.

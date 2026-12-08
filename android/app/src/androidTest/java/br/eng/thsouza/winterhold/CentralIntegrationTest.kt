@@ -107,6 +107,132 @@ class CentralIntegrationTest {
         }
     }
 
+    private fun mqttString(value: String) = byteArrayOf((value.length shr 8).toByte(), value.length.toByte()) +
+        value.toByteArray()
+
+    private fun mqttPacket(header: Int, body: ByteArray): ByteArray {
+        val remaining = ByteArrayOutputStream().apply {
+            var length = body.size
+            do {
+                var digit = length % 128
+                length /= 128
+                if (length > 0) digit = digit or 128
+                write(digit)
+            } while (length > 0)
+        }.toByteArray()
+        return byteArrayOf(header.toByte()) + remaining + body
+    }
+
+    private fun connectMqtt(clientId: String): Socket {
+        val socket = Socket("127.0.0.1", 1883).apply { soTimeout = 2_000 }
+        val body = mqttString("MQTT") + byteArrayOf(4, 0xC2.toByte(), 0, 30) +
+            mqttString(clientId) + mqttString("winterhold") + mqttString(DemoCentral.mqttSecret)
+        socket.getOutputStream().write(mqttPacket(0x10, body))
+        val response = ByteArray(4)
+        java.io.DataInputStream(socket.getInputStream()).readFully(response)
+        assertArrayEquals(byteArrayOf(0x20, 2, 0, 0), response)
+        return socket
+    }
+
+    private fun readMqttPacket(socket: Socket): Pair<Int, ByteArray> {
+        val input = java.io.DataInputStream(socket.getInputStream())
+        val header = input.readUnsignedByte()
+        var length = 0
+        var multiplier = 1
+        while (true) {
+            val digit = input.readUnsignedByte()
+            length += (digit and 127) * multiplier
+            if (digit and 128 == 0) break
+            multiplier *= 128
+        }
+        return header to ByteArray(length).also { input.readFully(it) }
+    }
+
+    private fun publishMqttTopic(socket: Socket, topic: String, payload: ByteArray) {
+        socket.getOutputStream().write(mqttPacket(0x30, mqttString(topic) + payload))
+        socket.getOutputStream().flush()
+    }
+
+    @Test fun mqttBrokerRoutesPublishedTopicsToSubscribers() {
+        instrumentation.runOnMainSync {
+            DemoCentral.testRelayStates.remove("ci-esp")
+            DemoCentral.store.lastSeen.remove("ci-esp")
+        }
+        assertFalse(DemoCentral.canToggleTestRelay("ci-esp"))
+        connectMqtt("ci-subscriber").use { subscriber ->
+            val filter = "winterhold/ci-esp/#"
+            val subscribeBody = byteArrayOf(0, 1) + mqttString(filter) + byteArrayOf(0)
+            subscriber.getOutputStream().write(mqttPacket(0x82, subscribeBody))
+            val suback = readMqttPacket(subscriber)
+            assertEquals(0x90, suback.first)
+            assertArrayEquals(byteArrayOf(0, 1, 0), suback.second)
+
+            connectMqtt("ci-publisher").use { publisher ->
+                val topic = "winterhold/ci-esp/presenca"
+                val payload = """{"device_id":"ci-esp","presence":true}""".toByteArray()
+                publishMqttTopic(publisher, topic, payload)
+                val publication = readMqttPacket(subscriber)
+                assertEquals(0x30, publication.first)
+                val topicLength = ((publication.second[0].toInt() and 255) shl 8) or
+                    (publication.second[1].toInt() and 255)
+                assertEquals(topic, String(publication.second, 2, topicLength))
+                assertEquals(String(payload), String(publication.second, 2 + topicLength,
+                    publication.second.size - 2 - topicLength))
+                awaitCondition { DemoCentral.testPresence["ci-esp"]?.first == true }
+
+                val irTopic = "winterhold/ci-esp/ir/recebido"
+                val irPayload = """{"device_id":"ci-esp","protocol":"DAIKIN","bits":152,"repeat":false,"state":"11DA2700"}""".toByteArray()
+                publishMqttTopic(publisher, irTopic, irPayload)
+                readMqttPacket(subscriber)
+                awaitCondition { DemoCentral.testIrSignals["ci-esp"]?.protocol == "DAIKIN" }
+
+                val relayTopic = "winterhold/ci-esp/rele/estado"
+                publishMqttTopic(publisher, relayTopic, "LOW".toByteArray())
+                readMqttPacket(subscriber)
+                awaitCondition { DemoCentral.testRelayStates["ci-esp"]?.first == "LOW" }
+
+                val readingTopic = "winterhold/ci-esp/leituras"
+                val reading = """{"device_id":"ci-esp","timestamp":null,"temperatura_c":24.0,"umidade_pct":50.0,"tensao_rms_v":null,"rele":"LOW"}""".toByteArray()
+                publishMqttTopic(publisher, readingTopic, reading)
+                readMqttPacket(subscriber)
+                awaitCondition {
+                    DemoCentral.store.lastSeen["ci-esp"] != null &&
+                        DemoCentral.testRelayStates["ci-esp"]?.first == "LOW"
+                }
+                assertTrue(DemoCentral.canToggleTestRelay("ci-esp"))
+
+                instrumentation.runOnMainSync {
+                    DemoCentral.store.liveMode = true
+                    DemoCentral.store.selectEnvironment("ci-esp")
+                }
+                val webState = JSONObject(request("/api/v1/state").second).getJSONObject("relayControl")
+                assertEquals("LOW", webState.getString("state"))
+                assertTrue(webState.getBoolean("available"))
+                assertEquals(200, request("/api/v1/action", """{"type":"toggleRelay","id":"ci-esp"}""").first)
+                val command = readMqttPacket(subscriber)
+                assertEquals(0x30, command.first)
+                val commandTopicLength = ((command.second[0].toInt() and 255) shl 8) or
+                    (command.second[1].toInt() and 255)
+                assertEquals("winterhold/ci-esp/rele/set",
+                    String(command.second, 2, commandTopicLength))
+                assertEquals("HIGH", String(command.second, 2 + commandTopicLength,
+                    command.second.size - 2 - commandTopicLength))
+
+                val lastStateTime = DemoCentral.testRelayStates.getValue("ci-esp").second
+                Thread.sleep(5)
+                publishMqttTopic(publisher, relayTopic, "LOW".toByteArray())
+                readMqttPacket(subscriber)
+                awaitCondition { (DemoCentral.testRelayStates["ci-esp"]?.second ?: 0) > lastStateTime }
+                assertTrue(DemoCentral.testCommandPending)
+                assertFalse(DemoCentral.canToggleTestRelay("ci-esp"))
+                publishMqttTopic(publisher, relayTopic, "HIGH".toByteArray())
+                readMqttPacket(subscriber)
+                awaitCondition { !DemoCentral.testCommandPending &&
+                    DemoCentral.testCommandStatus == "Relé confirmado em HIGH." }
+            }
+        }
+    }
+
     @Test fun servesWithPasswordSessionPersistsAndSurvivesClosingActivity() {
         // Match the one-time preparation offered by the app, without changing other apps.
         instrumentation.uiAutomation.executeShellCommand(
