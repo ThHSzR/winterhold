@@ -71,9 +71,9 @@ object DemoCentral {
     var testAcStatus by mutableStateOf("Ar-condicionado aguardando comando")
         private set
     var doorStatus by mutableStateOf("")
-        private set
+        internal set
     var scheduleStatus by mutableStateOf("")
-        private set
+        internal set
     var mqttStatus by mutableStateOf("MQTT aguardando inicialização")
         private set
     var mqttSecret by mutableStateOf("")
@@ -948,8 +948,8 @@ internal class DemoHttpServer(
             }
                 ?: JSONObject.NULL)
             .put("mqttAvailable", DemoCentral.mqttStatus.startsWith("Recebendo"))
-            .put("DemoCentral.doorStatus", if (DemoCentral.can(role, "door")) DemoCentral.doorStatus else "")
-            .put("DemoCentral.scheduleStatus", if (DemoCentral.can(role, "schedule")) DemoCentral.scheduleStatus else "")
+            .put("doorStatus", if (DemoCentral.can(role, "door")) DemoCentral.doorStatus else "")
+            .put("scheduleStatus", if (DemoCentral.can(role, "schedule")) DemoCentral.scheduleStatus else "")
             .put("settings", DeliverySettings(context).let { settings -> JSONObject()
                 .put("smtpHost", if (role == "admin") settings.smtpHost else "")
                 .put("smtpUser", if (role == "admin") settings.smtpUser else "")
