@@ -1,16 +1,16 @@
 # Firmware ESP8266
 
-Firmware PlatformIO para **ESP8266/NodeMCU v2** com DHT22, ZMPT101B, HC-SR501, emissor IR, receptor IR e relé. O celular Android executa a central e o broker MQTT local: não é necessário broker externo, assinatura paga ou computador dedicado. O dispositivo e o celular precisam estar na mesma rede Wi-Fi.
+Firmware PlatformIO para **ESP8266/NodeMCU v2** com DHT22, HC-SR501, emissor IR, receptor IR e relé. O celular Android executa a central e o broker MQTT local: não é necessário broker externo, assinatura paga ou computador dedicado. O dispositivo e o celular precisam estar na mesma rede Wi-Fi.
 
 ## Configuração
 
-Edite `include/config.h`: configure `WIFI_SSID`, `WIFI_PASSWORD`, o IP do celular em `MQTT_HOST`, a chave mostrada em **Ajustes → ESP32 / MQTT** em `MQTT_PASSWORD` e um `DEVICE_ID` único. Mantenha `MQTT_PORT = 1883`, `MQTT_USER = "winterhold"` e o prefixo `winterhold`. Os valores versionados são exemplos. Não publique credenciais reais no Git.
+Edite `include/config.h`: configure `WIFI_SSID`, `WIFI_PASSWORD`, o IP do celular em `MQTT_HOST`, a chave mostrada em **Ajustes → MQTT** em `MQTT_PASSWORD` e um `DEVICE_ID` único. Mantenha `MQTT_PORT = 1883`, `MQTT_USER = "winterhold"` e o prefixo `winterhold`. Os valores versionados são exemplos. Não publique credenciais reais no Git.
 
 O firmware suporta os tópicos:
 
 | Tópico | Direção | Payload |
 | --- | --- | --- |
-| `winterhold/<id>/leituras` | ESP → central | JSON com `device_id`, `timestamp`, `temperatura_c`, `umidade_pct`, `tensao_rms_v` (valor calibrado ou `null`) e `rele` (`HIGH`/`LOW`) para manter o estado sincronizado. |
+| `winterhold/<id>/leituras` | ESP → central | JSON com `device_id`, `timestamp`, `temperatura_c`, `umidade_pct` e `rele` (`HIGH`/`LOW`) para manter o estado sincronizado. |
 | `winterhold/<id>/presenca` | ESP → central | `{"device_id":"<id>","presence":true}` ou `false`; publicado ao conectar, nas mudanças de estado e junto à telemetria periódica. |
 | `winterhold/<id>/ir/recebido` | ESP → assinantes | JSON com `protocol`, `bits`, `repeat` e `value` hexadecimal ou `state` hexadecimal para protocolos de ar-condicionado. |
 | `winterhold/<id>/rele/set` | cliente → ESP | Texto `HIGH` ou `LOW`, aplicado diretamente ao GPIO do relé. |
@@ -26,7 +26,6 @@ O broker aceita conexões MQTT 3.1.1 com usuário `winterhold` e a chave do APK.
 | Módulo | NodeMCU v2 |
 | --- | --- |
 | DHT22, dados | GPIO 4 (D2) |
-| ZMPT101B, saída analógica | A0 (confira a faixa elétrica da placa) |
 | HC-SR501, saída | GPIO 12 (D6) |
 | Receptor IR, saída | GPIO 14 (D5) |
 | Relé, entrada lógica | GPIO 13 (D7) |
@@ -34,7 +33,7 @@ O broker aceita conexões MQTT 3.1.1 com usuário `winterhold` e a chave do APK.
 
 Una os GNDs dos módulos e alimente cada módulo dentro das especificações. O sinal OUT do HC-SR501 deve ser compatível com 3,3 V do ESP8266. O VIN de 5 V alimenta a bobina/módulo do relé; a base do transistor é controlada pelo GPIO 13. Não deixe 5 V chegar a um GPIO. Não conecte o LED IR diretamente ao GPIO: use transistor/driver e resistor limitador. Inicialmente a saída do relé fica em `LOW`; confirme a polaridade do seu módulo antes de energizá-lo. Para os primeiros testes, use apenas carga de baixa tensão isolada; não comute rede elétrica na protoboard. O receptor IR deve ser um módulo demodulador compatível com 3,3 V.
 
-O DHT22 é lido a cada 2 segundos e as leituras são publicadas a cada segundo. A tensão RMS usa uma janela de 200 ms no ADC; ajuste `ZMPT_CALIBRATION` usando uma referência. Com o fator em zero, `tensao_rms_v` é `null`. O campo `rele` leva o estado HIGH/LOW atual em cada leitura, mantendo o painel sincronizado; o tópico de estado dedicado também é publicado ao conectar e após cada comando. O PIR publica o estado inicial após a conexão, cada mudança de presença e o estado corrente junto à telemetria periódica.
+O DHT22 é lido a cada 2 segundos e as leituras são publicadas a cada segundo. O campo `rele` leva o estado HIGH/LOW atual em cada leitura, mantendo o painel sincronizado; o tópico de estado dedicado também é publicado ao conectar e após cada comando. O PIR publica o estado inicial após a conexão, cada mudança de presença e o estado corrente junto à telemetria periódica.
 
 ## Compilar e gravar
 

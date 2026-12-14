@@ -2,11 +2,11 @@
 
 [Baixar APK Android](https://raw.githubusercontent.com/ThHSzR/winterhold/main/dist/winterhold-demo-debug.apk) · [Código Android](android/) · [Firmware](backend/) · [Web](web/)
 
-O Winterhold monitora temperatura, umidade e tensão elétrica por sala e opera portas e aparelhos de ar-condicionado. Uma placa ESP8266/NodeMCU v2 coleta os sinais e recebe comandos por MQTT. O aplicativo Android reúne o receptor MQTT, a persistência, as regras de operação, os alertas e o servidor web. O navegador acessa o mesmo estado da central.
+O Winterhold monitora temperatura e umidade por sala e opera portas e aparelhos de ar-condicionado. Uma placa ESP8266/NodeMCU v2 coleta os sinais e recebe comandos por MQTT. O aplicativo Android reúne o receptor MQTT, a persistência, as regras de operação, os alertas e o servidor web. O navegador acessa o mesmo estado da central.
 
-Documentação da versão Android **0.9.0**, código **10**. A branch `main` reúne a versão integrada. O APK direto é atualizado pelo workflow Android após a compilação e os testes; a identificação do último binário publicado fica em [dist/README.md](dist/README.md).
+Documentação da versão Android **0.9.1**, código **11**. A branch `main` reúne a versão integrada. O APK direto é atualizado pelo workflow Android após a compilação e os testes; a identificação do último binário publicado fica em [dist/README.md](dist/README.md).
 
-[Manual técnico em PDF](docs/Documentacao_Oficial_Winterhold.pdf) · [Manual editável](docs/Documentacao_Oficial_Winterhold.docx)
+[Manual técnico em PDF](docs/Documentacao_Oficial_Winterhold.pdf) · [Versão editável em Word](docs/Documentacao_Oficial_Winterhold.docx)
 
 ## Sumário
 
@@ -33,7 +33,7 @@ A central de automação executa no celular Android e reúne aquisição, regras
 
 | Componente | Responsabilidade |
 | --- | --- |
-| ESP8266 | Sensores, cálculo RMS, presença, recepção/emissão IR e saída do relé. |
+| ESP8266 | Sensores, presença, recepção/emissão IR e saída do relé. |
 | Android | MQTT, regras, agendas, histórico, contas locais, alertas e serviço em primeiro plano. |
 | Web | Consulta e ações autorizadas pelo perfil; não mantém uma central separada. |
 | Node/Baileys | Pareamento e submissão de mensagens WhatsApp. |
@@ -43,35 +43,27 @@ A fonte de verdade é o estado privado do Android. A web consulta a API aproxima
 
 ## 2 Componentes e pinagem
 
-O firmware atual utiliza `ESP8266WiFi.h` e o ambiente PlatformIO `nodemcuv2`. A placa de referência é a NodeMCU v2. O menu **ESP32 / MQTT** contém os parâmetros de conexão dos dispositivos; o firmware fornecido é para ESP8266.
+O firmware atual utiliza `ESP8266WiFi.h` e o ambiente PlatformIO `nodemcuv2`. A placa de referência é a NodeMCU v2. O menu **MQTT** contém os parâmetros de conexão dos dispositivos; o firmware fornecido é para ESP8266.
 
 | Componente | Ligação definida em `backend/include/config.h` | Função |
 | --- | --- | --- |
 | DHT22 | GPIO 4 / D2 | Temperatura e umidade. |
-| ZMPT101B | A0 | Sinal analógico para cálculo da tensão RMS. |
 | HC-SR501 | GPIO 12 / D6 | Presença por movimento. |
 | Receptor IR | GPIO 14 / D5 | Decodificação de controles remotos. |
 | Relé | GPIO 13 / D7 | Saída digital HIGH/LOW. |
 | Emissor IR | GPIO 5 / D1 | Comandos de ar-condicionado COOLIX. |
 
-A montagem deve respeitar a alimentação e a faixa de entrada da placa utilizada. Use driver/transistor no emissor IR e no acionamento quando necessário. O GPIO não recebe tensão de rede. A proteção e o isolamento da montagem elétrica precisam de verificação em bancada; o software não atesta segurança elétrica.
+A montagem deve respeitar a alimentação e a faixa de entrada da placa utilizada. Use driver/transistor no emissor IR e no acionamento quando necessário. O GPIO não deve ser ligado diretamente à rede elétrica. A proteção e o isolamento da montagem elétrica precisam de verificação em bancada; o software não atesta segurança elétrica.
 
-### Aquisição e calibração
+### Aquisição e publicação
 
-O DHT22 é lido a cada dois segundos. A telemetria é publicada aproximadamente a cada segundo, repetindo a última temperatura/umidade entre aquisições. A tensão usa uma janela de 200 ms de amostras brutas do ADC de 10 bits:
+O DHT22 fornece temperatura e umidade a cada dois segundos. A placa publica a cada segundo, portanto duas mensagens consecutivas podem trazer a mesma amostra. Um valor indisponível aparece como `null`; não o interprete como zero. Confira o horário de chegada antes de concluir que uma leitura está congelada.
 
-```text
-media = soma / quantidade
-variancia = soma_dos_quadrados / quantidade - media²
-rms_adc = sqrt(max(variancia, 0))
-tensao_rms_v = rms_adc × ZMPT_CALIBRATION
-```
-
-O fator inicial é zero: nesse estado, a tensão publicada é `null`. O fator deve ser determinado com uma referência de medição na bancada. Não se trata de um instrumento certificado nem de um detector de transitórios. Leituras inválidas são nulas e não equivalem a zero.
+O PIR informa movimento na conexão, nas mudanças e na publicação periódica. Uma pessoa parada pode deixar de gerar movimento. O sinal serve à regra de climatização e não indica quantas pessoas estão na sala.
 
 ## 3 Instalação e primeiro uso
 
-1. Obtenha a branch `main` e compile conforme a seção 13 ou use o APK publicado no link do início deste documento.
+1. Obtenha a branch `main` e compile conforme a seção 13 ou use o [APK Android publicado](https://raw.githubusercontent.com/ThHSzR/winterhold/main/dist/winterhold-demo-debug.apk).
 2. Instale em Android API 26 ou superior. O pacote com runtime WhatsApp integrado é ARM64; outras arquiteturas exigem build compatível.
 3. Abra o Winterhold e permita notificações, SMS e execução sem restrição de bateria conforme os recursos utilizados.
 4. Entre com uma das contas iniciais da seção 4. O modo real inicia ativo e a simulação fica pausada após reinício.
@@ -83,6 +75,20 @@ O fator inicial é zero: nesse estado, a tensão publicada é `null`. O fator de
 10. Teste os canais e os atuadores na bancada antes de usar agendas automáticas.
 
 Uma atualização com assinatura compatível preserva os dados privados. Desinstalar ou limpar dados remove histórico, configurações e sessão WhatsApp. Faça o planejamento de migração antes de substituir uma instalação assinada com outra chave.
+
+### Configuração de uma placa por sala
+
+Em `backend/include/config.h`, preencha os parâmetros abaixo antes de compilar. Para instalar uma segunda placa, repita o procedimento com outro identificador. Duas placas com a mesma identidade tornam ambígua a origem dos dados.
+
+| Parâmetro | Como preencher |
+| --- | --- |
+| WIFI_SSID e WIFI_PASSWORD | Rede acessível à placa e com rota para a central. |
+| MQTT_HOST | IP do Android, sem https://, porta ou caminho. |
+| MQTT_PORT e MQTT_USER | 1883 e winterhold. Não use a conta de acesso ao painel. |
+| MQTT_PASSWORD | Chave MQTT exibida pelo aplicativo. Mantenha a cópia local fora dos commits. |
+| DEVICE_ID | Identificador estável, por exemplo sala-01. Use o mesmo valor no cadastro e nos tópicos. |
+
+Abra o monitor serial a 115200 baud. Verifique primeiro a associação Wi-Fi e depois a sessão MQTT. O firmware tenta restabelecer Wi-Fi em intervalos de 10 segundos e MQTT em intervalos de 5 segundos. Se o painel web abrir e a placa permanecer ausente, confira a porta 1883 e a chave: a página usa outra conexão.
 
 ## 4 Contas e permissões
 
@@ -103,11 +109,11 @@ Login gera uma sessão em memória. Alterar, desativar ou excluir um usuário re
 
 ## 5 Ambientes e telemetria
 
-Cada ponto real tem `DEVICE_ID` estável de 1 a 40 caracteres (`A–Z`, `a–z`, números, `_` e `-`), nome, ícone, favorito e mínimo/máximo de temperatura, umidade e tensão. O cadastro admite até 32 dispositivos reais; o receptor mantém até oito conexões MQTT simultâneas.
+Cada ponto real tem `DEVICE_ID` estável de 1 a 40 caracteres (`A–Z`, `a–z`, números, `_` e `-`), nome, ícone, favorito e mínimo/máximo de temperatura e umidade. O cadastro admite até 32 dispositivos reais; o receptor mantém até oito conexões MQTT simultâneas.
 
 Um ID novo com amostra válida pode aparecer automaticamente. Para completar a operação de portas, o admin deve configurar tipo de porta e responsável. O ponto `sala-01` é reservado para testes e não pode ser excluído. Remover outro ambiente apaga sua configuração, suas amostras e suas agendas; telemetria posterior do mesmo ID pode cadastrá-lo novamente.
 
-A central usa a hora de recebimento do Android. O `timestamp` do ESP é informativo; não substitui esse relógio. Uma mensagem com as três medidas nulas é rejeitada. Os intervalos aceitos são −40 a 85 °C, 0 a 100% e 0 a 300 V; aceitar um número não comprova calibração.
+A central usa a hora de recebimento do Android. O `timestamp` do ESP é informativo; não substitui esse relógio. Uma mensagem com as duas medidas nulas é rejeitada. Os intervalos aceitos são −40 a 85 °C e 0 a 100%; aceitar um número não comprova calibração.
 
 Início destaca favoritos e a sala selecionada. Histórico mantém a janela de amostras; Alertas reúne os eventos. Cada dispositivo guarda até 60 leituras. Ausência de amostra por mais de 15 segundos gera perda de comunicação na próxima verificação, executada a cada cinco segundos.
 
@@ -131,6 +137,19 @@ O HC-SR501 inicia uma observação de cinco minutos junto ao intervalo. Novas ob
 
 Para iniciar uma janela com presença já detectada, a amostra HIGH precisa ter no máximo 15 segundos. O firmware também republica presença junto à telemetria, inclusive sem mudança de nível. Eventos verdadeiros recebidos durante a janela contam como movimento. Falta de comunicação não comprova ausência física; confirme funcionamento e cobertura do sensor na bancada.
 
+### Exemplo de segunda-feira, das 08:00 às 09:00
+
+Com a sala em modo real, selecione segunda-feira e salve o intervalo. Confira a hora no Android. A tabela descreve a execução esperada quando há movimento em todas as janelas.
+
+| Horário local | Verificação |
+| --- | --- |
+| 08:00 a 08:05 | Comando de ligar no início da agenda e primeira observação. |
+| 08:20 a 08:25 | Segunda observação. Movimento às 08:10 não cobre esta janela. |
+| 08:40 a 08:45 | Última observação antes do fim do intervalo. |
+| 09:00 | Fim da agenda. Confira o desligamento no aparelho. |
+
+Se a segunda janela passar sem movimento, o desligamento ocorre ao terminar essa observação. Voltar à sala às 08:30 não reinicia automaticamente a mesma ocorrência. Os instantes dependem do ciclo de verificação.
+
 ## 7 Portas e registro de acesso
 
 | Tipo | Abertura | Fechamento | Evidência disponível |
@@ -144,7 +163,7 @@ O estado é inferido: não existe sensor de posição de porta. Para porta não 
 
 ## 8 Alertas e canais
 
-As regras comparam as três grandezas com os limites da sala. Uma nova violação gera evento por ambiente, variável e lado da faixa. Leituras sucessivas na mesma condição não repetem o envio; a normalização permite nova ocorrência. Reconhecer o evento na tela não elimina a condição física.
+As regras comparam temperatura e umidade com os limites da sala. Uma nova violação gera evento por ambiente, variável e lado da faixa. Leituras sucessivas na mesma condição não repetem o envio; a normalização permite nova ocorrência. Reconhecer o evento na tela não elimina a condição física.
 
 Os destinatários em Equipe são diferentes dos usuários de login/staff. Cada contato tem telefone, e-mail, variáveis, canais e habilitação. O envio combina contato ativo, variável e interseção dos canais do contato com os canais globais.
 
@@ -161,9 +180,54 @@ Baileys é uma integração não oficial. A ponte integrada escuta somente `127.
 
 As tentativas são reservadas antes da chamada externa. `queued` significa processamento; `submitted`, submissão aceita; `blocked`, configuração/permissão ausente; `failed` ou `uncertain`, falha ou conclusão não comprovada. Não há reenvio automático garantido nem confirmação final unificada. Confira recebimento no destino.
 
+### Ativação dos canais
+
+1. Em Equipe, escolha o contato de teste. Confira se está ativo, se recebe a variável do ensaio e se o endereço ou telefone corresponde ao destinatário.
+2. Habilite o canal no contato e na configuração global. Para descobrir onde está uma falha, valide um canal por vez.
+3. Para e-mail, preencha host, usuário, remetente e senha em Ajustes. Salve e faça um teste. Se houver recusa de autenticação, verifique se a conta permite clientes externos. Se houver timeout, teste a conectividade da rede do celular com o servidor SMTP.
+4. Para SMS, confira a permissão no Android e o serviço da operadora. Para a notificação local, verifique também se as notificações do aplicativo estão habilitadas no sistema.
+5. Para WhatsApp, abra Ajustes → WhatsApp. No telefone da conta remetente, abra Aparelhos conectados e leia o QR exibido pela central. Aguarde `connected`. Use Novo pareamento somente para trocar ou recuperar a sessão.
+6. Confira o evento, o resultado por canal e a mensagem recebida. Registre horário e sala. Se a tentativa for incerta, confira o destino antes de repetir.
+
+### Ponte WhatsApp
+
+O APK ARM64 inclui Node 24.18.0 e Baileys 7.0.2. A central supervisiona o processo e mantém os módulos em `files/bridge-runtime`. Na instalação integrada, o aplicativo gera o token. Para usar a ponte externa, informe a URL base HTTPS sem o caminho /send e configure o mesmo token nos dois lados.
+
+A ponte exige `Authorization: Bearer TOKEN_DA_PONTE`. Essas rotas pertencem à ponte, separada da API web da seção 11.
+
+| Rota | Uso | Interpretação |
+| --- | --- | --- |
+| GET /status | Consultar conexão e QR disponível. | O QR permite vincular a conta. Não o inclua em registros de suporte. |
+| POST /relink | Solicitar novo pareamento. | 202 pairing_requested indica solicitação aceita. Aguarde a conexão. |
+| POST /send | Enviar id, to e message. | 202 submitted indica submissão. already_reserved identifica uma tentativa já reservada. |
+
+Use telefone internacional em E.164 e texto de 1 a 1500 caracteres. O ID deve ter entre 1 e 180 caracteres, usando letras, números, sublinhado, dois-pontos ou hífen. O corpo aceita até 8192 caracteres. A ponte envia texto individual. Em caso de erro, confira campos (400), token (401) ou conexão e tentativa anterior (503). Consulte o [guia da ponte](backend/whatsapp/README.md) para instalação externa.
+
 ## 9 Demonstração e testes físicos
 
 O modo real inicia ativo. Como admin, ative Demonstração e confirme que eventos fictícios podem enviar mensagens reais. Cinco ambientes possuem leituras, limites e histórico independentes: Sala de aula 01, Laboratório 02, Sala de servidores, Administração e Auditório.
+
+### Faixas iniciais da simulação
+
+| Ambiente | ID | Temperatura (°C) | Umidade (%) |
+| --- | --- | --- | --- |
+| Sala de aula 01 | demo_sala01 | 19 a 26 | 35 a 65 |
+| Laboratório 02 | demo_lab02 | 20 a 24 | 40 a 60 |
+| Sala de servidores | demo_servidores | 17 a 22 | 30 a 55 |
+| Administração | demo_adm | 21 a 28 | 35 a 70 |
+| Auditório | demo_auditorio | 18 a 25 | 30 a 68 |
+
+### Ensaio de alerta no Laboratório 02
+
+A simulação no APK pode enviar mensagens reais. Antes de iniciar, confira os destinatários e canais habilitados. Use a faixa inicial do laboratório e mantenha a umidade em 50% para isolar a temperatura.
+
+| Etapa | Leitura | Resultado esperado |
+| --- | --- | --- |
+| 1. Estabelecer referência | 22 °C | Dentro da faixa. |
+| 2. Superar o máximo | 25 °C | Nova ocorrência por temperatura alta. |
+| 3. Manter a condição | 26 °C | Sem novo envio pela mesma violação. |
+| 4. Normalizar | 23 °C | A regra volta a admitir outra ocorrência. |
+| 5. Repetir | 25 °C | Novo evento. Compare os horários das etapas 2 e 5. |
 
 Para verificar alertas, pause a atualização automática, escolha a sala e defina uma leitura normal, uma fora da faixa, outra ainda na mesma condição e uma normalizada. Verifique eventos e entregas a cada transição. Mensagens automáticas levam `[SIMULADO]`; testes explícitos levam `[TESTE SIMULADO]`. A prévia web independente não envia mensagens e não representa hardware.
 
@@ -192,7 +256,7 @@ Reserve um IP para o Android no DHCP ou atualize `MQTT_HOST` quando o endereço 
 | `winterhold/<id>/ir/enviar` | Central → ESP | Comando IR JSON. |
 
 ```json
-{"device_id":"sala-01","timestamp":null,"temperatura_c":24.5,"umidade_pct":50.0,"tensao_rms_v":null,"rele":"LOW"}
+{"device_id":"sala-01","timestamp":null,"temperatura_c":24.5,"umidade_pct":50.0,"rele":"LOW"}
 ```
 
 ```json
@@ -230,8 +294,8 @@ O corpo das ações é JSON com `type`. Resumo do contrato:
 | `favoriteEnvironment` | `id`, `value`: booleano; admin. |
 | `mode` | `value`: esp/demo; ativar demo requer acknowledgeRealDelivery=true; admin. |
 | `running`, `offline` | `value`: booleano; admin em demo. |
-| `setDemoReading` | `id`, `temperature`, `humidity`, `voltage`; admin em demo. |
-| `simulateAlert`, `testAlert` | `metric`: temperature/humidity/voltage; admin. |
+| `setDemoReading` | `id`, `temperature`, `humidity`; admin em demo. |
+| `simulateAlert`, `testAlert` | `metric`: temperature/humidity; admin. |
 | `resolveAlert` | `id` de evento; admin. |
 | `toggleRelay` | `id`; admin e condições de teste físico válidas. |
 | `addContact` | `name`, `role`; admin. |
@@ -243,6 +307,28 @@ O corpo das ações é JSON com `type`. Resumo do contrato:
 | `limit` | `key`, `value`; compatibilidade legada em demo, admin. |
 
 `deliverySettings` não é um PATCH genérico: envie os campos públicos a preservar; segredos vazios mantêm os atuais. `contactItem` alterna o item; repetir a requisição desfaz a primeira alteração. Não repita comandos físicos após timeout sem conferir o estado.
+
+### Exemplos de requisição
+
+Envie cada corpo separadamente para `POST /api/v1/action`, com sessão válida, cabeçalho de requisição e `Content-Type: application/json`. Consulte `GET /api/v1/state` após cada alteração. A seleção abaixo afeta a central compartilhada.
+
+```json
+{"type":"selectedDevice","value":"sala-01"}
+```
+
+Para ajustar o ar de uma sala real, confirme antes o dispositivo selecionado. Verifique o resultado no visor do equipamento.
+
+```json
+{"type":"setAcTemperature","id":"sala-01","temperature":23}
+```
+
+Para reproduzir a etapa 2 do ensaio da seção 9, use uma sessão admin com demonstração ativa e atualização pausada.
+
+```json
+{"type":"setDemoReading","id":"demo_lab02","temperature":25,"humidity":50}
+```
+
+Em caso de erro, valide a sessão, o perfil, o modo e o ID antes de repetir. Se uma requisição de porta ou ar perder a resposta, confira o estado físico antes de reenviar o comando.
 
 ## 12 Persistência e ciclo de vida
 
@@ -302,7 +388,7 @@ A porta está definida como `/dev/ttyUSB*`; adapte-a ao computador. Dependência
 
 Os workflows Android e Web verificam pushes em `main`, `ESP` e `APK`. O Android compila APK/testes e executa emuladores API 30 e 35. O workflow do firmware também compila a NodeMCU v2. Só o job da `main` publica automaticamente o APK em `dist`. O APK versionado também fornece as bibliotecas e os certificados verificados usados como alternativa na preparação do runtime; ele deve ser preservado.
 
-Os guias de cada componente apontam para este README como referência funcional. Os manuais em PDF e Word reproduzem essas instruções. Planos de protótipo e relatórios substituídos podem ser consultados no histórico Git.
+Os guias de cada componente apontam para este README como referência funcional. Os manuais em PDF e Word reproduzem essas instruções.
 
 ## 14 Diagnóstico
 
@@ -339,7 +425,7 @@ Não publique o snapshot completo: admin recebe contatos e chave MQTT. O navegad
 | --- | --- | --- |
 | Identificação | Conferir placa, firmware, DEVICE_ID e sala cadastrada. | Cada dispositivo corresponde ao ambiente correto. |
 | Rede | Iniciar central e conectar ESP à rede configurada. | Telemetria chega ao ID esperado e mantém horário recente. |
-| Sensores | Comparar temperatura/umidade com referência e calibrar tensão. | Valores coerentes com a referência da bancada; tensão deixa de ser nula após calibração. |
+| Sensores | Comparar temperatura/umidade com referência. | Valores coerentes com a referência da bancada. |
 | Presença | Gerar movimento e observar nível e horário na tela Testes. | O sinal acompanha o sensor e as janelas de observação. |
 | Infravermelho | Testar ligar, desligar e ajustar temperatura no equipamento. | O ar compatível responde aos três comandos. |
 | Porta elétrica | Testar abertura com carga de ensaio e observar HIGH/LOW. | Pulso termina e a saída retorna a LOW. |
