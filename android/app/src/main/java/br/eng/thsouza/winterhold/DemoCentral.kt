@@ -64,12 +64,15 @@ object DemoCentral {
         private set
     var currentLoginError by mutableStateOf("")
         private set
-    var testAcPower by mutableStateOf(false)
-        private set
-    var testAcTemperature by mutableStateOf(25)
-        private set
-    var testAcStatus by mutableStateOf("Ar-condicionado aguardando comando")
-        private set
+    private val acPowers = mutableStateMapOf<String, Boolean>()
+    private val acTemperatures = mutableStateMapOf<String, Int>()
+    private val acStatuses = mutableStateMapOf<String, String>()
+    fun acPowerFor(id: String?): Boolean = acPowers[id] ?: false
+    fun acTemperatureFor(id: String?): Int = acTemperatures[id] ?: 25
+    fun acStatusFor(id: String?): String = acStatuses[id] ?: "Ar-condicionado aguardando comando"
+    val testAcPower: Boolean get() = acPowerFor(store.selectedDeviceId)
+    val testAcTemperature: Int get() = acTemperatureFor(store.selectedDeviceId)
+    val testAcStatus: String get() = acStatusFor(store.selectedDeviceId)
     var doorStatus by mutableStateOf("")
         internal set
     var scheduleStatus by mutableStateOf("")
@@ -469,11 +472,11 @@ object DemoCentral {
         }
         val broker = mqtt
         if (broker == null || !mqttStatus.startsWith("Recebendo")) {
-            testAcStatus = "MQTT indisponível; inicie a central para enviar IR."
+            acStatuses[deviceId] = "MQTT indisponível; inicie a central para enviar IR."
             return
         }
         if (!store.liveMode) {
-            testAcStatus = "Comando IR bloqueado no modo demonstração."
+            acStatuses[deviceId] = "Comando IR bloqueado no modo demonstração."
             return
         }
 
@@ -483,19 +486,19 @@ object DemoCentral {
                 require(temperature in 17..30) { "Temperatura COOLIX deve estar entre 17 e 30 °C" }
                 val tempCodes = intArrayOf(0, 1, 3, 2, 6, 7, 5, 4, 12, 13, 9, 8, 10, 11)
                 val code = tempCodes[temperature - 17]
-                testAcTemperature = temperature
-                testAcPower = true
+                acTemperatures[deviceId] = temperature
+                acPowers[deviceId] = true
                 0xB21F00 or (code shl 4) or 0x08
             }
             power == true -> {
-                val code = intArrayOf(0, 1, 3, 2, 6, 7, 5, 4, 12, 13, 9, 8, 10, 11)[testAcTemperature - 17]
-                testAcPower = true
+                val code = intArrayOf(0, 1, 3, 2, 6, 7, 5, 4, 12, 13, 9, 8, 10, 11)[acTemperatureFor(deviceId) - 17]
+                acPowers[deviceId] = true
                 0xB21F00 or (code shl 4) or 0x08
             }
             else -> return
         }
 
-        if (power == false) testAcPower = false
+        if (power == false) acPowers[deviceId] = false
         val command = JSONObject()
             .put("protocol", "COOLIX")
             .put("bits", 24)
@@ -510,10 +513,10 @@ object DemoCentral {
             main.post {
                 result.fold(
                     {
-                        testAcStatus = if (power == false) "Comando COOLIX enviado: desligar"
-                        else "Comando COOLIX enviado: ligar $testAcTemperature °C"
+                        acStatuses[deviceId] = if (power == false) "Comando COOLIX enviado: desligar"
+                        else "Comando COOLIX enviado: ligar ${acTemperatureFor(deviceId)} °C"
                     },
-                    { testAcStatus = "Falha ao enviar IR: ${it.message ?: "erro MQTT"}" }
+                    { acStatuses[deviceId] = "Falha ao enviar IR: ${it.message ?: "erro MQTT"}" }
                 )
             }
         }
@@ -973,9 +976,9 @@ internal class DemoHttpServer(
     private fun acControlSnapshot(id: String): JSONObject = JSONObject()
         .put("deviceId", id)
         .put("irAvailable", DemoCentral.canSendTestIr(id))
-        .put("acPower", DemoCentral.testAcPower)
-        .put("acTemperature", DemoCentral.testAcTemperature)
-        .put("acStatus", DemoCentral.testAcStatus)
+        .put("acPower", DemoCentral.acPowerFor(id))
+        .put("acTemperature", DemoCentral.acTemperatureFor(id))
+        .put("acStatus", DemoCentral.acStatusFor(id))
 
     private fun physicalTestSnapshot(id: String): JSONObject {
         val latest = store.liveReadings.firstOrNull { it.deviceId == id }
@@ -997,9 +1000,9 @@ internal class DemoHttpServer(
             .put("state", DemoCentral.testRelayStates[id]?.first ?: JSONObject.NULL)
             .put("available", DemoCentral.canToggleTestRelay(id))
             .put("irAvailable", DemoCentral.canSendTestIr(id))
-            .put("acPower", DemoCentral.testAcPower)
-            .put("acTemperature", DemoCentral.testAcTemperature)
-            .put("acStatus", DemoCentral.testAcStatus)
+            .put("acPower", DemoCentral.acPowerFor(id))
+            .put("acTemperature", DemoCentral.acTemperatureFor(id))
+            .put("acStatus", DemoCentral.acStatusFor(id))
             .put("pending", DemoCentral.testCommandPending).put("status", DemoCentral.testCommandStatus)
             .put("presence", DemoCentral.testPresence[id]?.first ?: JSONObject.NULL)
             .put("ir", DemoCentral.testIrSignals[id]?.let { signal -> JSONObject()
