@@ -202,6 +202,19 @@ void enviarComandoIr(const byte* payload, unsigned int tamanho) {
       Serial.println("Comando IR rejeitado: value/bits/repeat invalidos");
       return;
     }
+    if (protocolo == COOLIX) {
+      if (bits != 24) {
+        Serial.println("Comando IR rejeitado: COOLIX requer 24 bits");
+        return;
+      }
+      if (repeticoes != 0) {
+        Serial.println("Comando IR rejeitado: COOLIX nao permite repeticao extra");
+        return;
+      }
+      emissorIr.sendCOOLIX(valor, 24, 0);
+      Serial.printf("Comando IR enviado: COOLIX 24 bits sem repeticao extra\n");
+      return;
+    }
     if (!emissorIr.send(protocolo, valor, bits, repeticoes)) {
       Serial.println("Comando IR rejeitado: value nao suportado pelo protocolo");
       return;
@@ -336,7 +349,7 @@ void loop() {
 
   if (millis() - ultimaPublicacao >= PUBLISH_INTERVAL_MS) {
     ultimaPublicacao = millis();
-    if (clienteMqtt.connected()) publicarLeitura();
+    if (clienteMqtt.connected()) { publicarLeitura(); publicarPresenca(); }
   }
   delay(2);
 }

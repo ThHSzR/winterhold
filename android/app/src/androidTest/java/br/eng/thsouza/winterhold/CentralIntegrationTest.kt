@@ -36,7 +36,7 @@ class CentralIntegrationTest {
         val connection = URL("http://127.0.0.1:8790/api/v1/login").openConnection() as HttpURLConnection
         connection.requestMethod = "POST"; connection.doOutput = true
         connection.setRequestProperty("X-Winterhold-Request", "1")
-        connection.outputStream.use { it.write(JSONObject().put("username", "instrumentation").put("password", testPassword).toString().toByteArray()) }
+        connection.outputStream.use { it.write(JSONObject().put("username", "admin").put("password", "admin").toString().toByteArray()) }
         assertEquals(200, connection.responseCode)
         session = connection.getHeaderField("Set-Cookie").substringBefore(';')
         connection.disconnect()
@@ -151,6 +151,41 @@ class CentralIntegrationTest {
     private fun publishMqttTopic(socket: Socket, topic: String, payload: ByteArray) {
         socket.getOutputStream().write(mqttPacket(0x30, mqttString(topic) + payload))
         socket.getOutputStream().flush()
+    }
+
+    @Test fun scheduledAirUsesTemperatureOfScheduledRoom() {
+        instrumentation.runOnMainSync {
+            DemoCentral.store.liveMode = true
+            DemoCentral.store.saveEnvironment(EnvironmentProfile("ci-sched-a", "Sala A"))
+            DemoCentral.store.saveEnvironment(EnvironmentProfile("ci-sched-b", "Sala B"))
+            DemoCentral.store.selectEnvironment("ci-sched-b")
+        }
+        connectMqtt("ci-schedule-subscriber").use { subscriber ->
+            val subscribeBody = byteArrayOf(0, 7) + mqttString("winterhold/+/ir/enviar") + byteArrayOf(0)
+            subscriber.getOutputStream().write(mqttPacket(0x82, subscribeBody))
+            assertEquals(0x90, readMqttPacket(subscriber).first)
+            instrumentation.runOnMainSync {
+                DemoCentral.sendTestAc("ci-sched-a", true, 18)
+                DemoCentral.sendTestAc("ci-sched-b", true, 28)
+            }
+            readMqttPacket(subscriber)
+            readMqttPacket(subscriber)
+            assertEquals(18, DemoCentral.acTemperatureFor("ci-sched-a"))
+            assertEquals(28, DemoCentral.acTemperatureFor("ci-sched-b"))
+            val schedule = AcSchedule("ci-schedule-a", "ci-sched-a", setOf(1), "12:00", "13:00")
+            instrumentation.runOnMainSync {
+                DemoCentral.store.saveSchedule(schedule)
+                val monday = java.util.Calendar.getInstance().apply {
+                    set(2026, java.util.Calendar.DECEMBER, 14, 12, 30)
+                }
+                DemoCentral.runAcSchedules(monday)
+            }
+            val packet = readMqttPacket(subscriber).second
+            val topicLength = ((packet[0].toInt() and 255) shl 8) or (packet[1].toInt() and 255)
+            assertEquals("winterhold/ci-sched-a/ir/enviar", String(packet, 2, topicLength))
+            val command = JSONObject(String(packet, 2 + topicLength, packet.size - 2 - topicLength))
+            assertEquals("0xB21F18", command.getString("value"))
+        }
     }
 
     @Test fun mqttBrokerRoutesPublishedTopicsToSubscribers() {
@@ -275,12 +310,19 @@ class CentralIntegrationTest {
         assertEquals("esp", initialState.getString("mode"))
         assertFalse(initialState.has("webUsers"))
         assertTrue(initialState.getJSONObject("settings").getString("mqttSecret").isNotBlank())
-        val environment = """{"type":"saveEnvironment","environment":{"id":"ci-esp","name":"Laboratório","icon":"lab","limits":{"temperatureMin":18,"temperatureMax":25,"humidityMin":30,"humidityMax":70,"voltageMin":198,"voltageMax":242}}}"""
+        var staffId = ""
+        instrumentation.runOnMainSync {
+            val users = DemoCentral.webUsers!!
+            val staff = users.users.first { it.username == "staff" }
+            users.edit(staff.id, staff.name, staff.username, "staff", "+5511999999999")
+            staffId = staff.id
+        }
+        val environment = """{"type":"saveEnvironment","environment":{"id":"ci-esp","name":"Laboratório","icon":"lab","doorType":"electric","guardStaffId":"$staffId","limits":{"temperatureMin":18,"temperatureMax":25,"humidityMin":30,"humidityMax":70,"voltageMin":198,"voltageMax":242}}}"""
         assertEquals(200, request("/api/v1/action", environment).first)
         assertEquals(400, request("/api/v1/action", environment.replace("\"temperatureMin\":18", "\"temperatureMin\":30")).first)
         publishMqttSample()
         awaitCondition {
-            JSONObject(request("/api/v1/state").second).getJSONArray("devices").length() > 0
+            JSONObject(request("/api/v1/state").second).getJSONArray("samples").length() > 0
         }
         val liveState = JSONObject(request("/api/v1/action", """{"type":"mode","value":"esp"}""").second)
         assertEquals("ci-esp", liveState.getString("selectedDeviceId"))

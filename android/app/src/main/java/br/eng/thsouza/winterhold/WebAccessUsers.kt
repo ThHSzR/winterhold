@@ -4,123 +4,183 @@ import android.content.Context
 import androidx.compose.runtime.mutableStateListOf
 import org.json.JSONArray
 import org.json.JSONObject
-import java.security.MessageDigest
-import java.security.SecureRandom
 import java.util.UUID
-import javax.crypto.SecretKeyFactory
-import javax.crypto.spec.PBEKeySpec
 
-internal data class WebUser(val id: String, val name: String, val username: String,
-    val salt: String, val hash: String, val active: Boolean = true, val legacyUntil: Long = 0)
+internal data class WebUser(
+    val id: String,
+    val name: String,
+    val username: String,
+    val password: String,
+    val role: String,
+    val phone: String = "",
+    val active: Boolean = true
+)
 
-/** Account mutations exist only in the APK. Passwords are never retained. */
+/** Prototype-only accounts stored as a small JSON document on the Android device. */
 internal class WebAccessUsers(context: Context) {
-    private val prefs = context.getSharedPreferences("web_access", Context.MODE_PRIVATE)
+    private val prefs = context.getSharedPreferences("web_access_prototype", Context.MODE_PRIVATE)
     val users = mutableStateListOf<WebUser>()
-    private data class Session(val userId: String, val expires: Long)
-    private val sessions = mutableMapOf<String, Session>()
-    private val attempts = mutableMapOf<String, Pair<Int, Long>>()
-    var initialPassword: String? = null
-        private set
+    private val sessions = mutableMapOf<String, String>()
+
     init {
-        val saved = prefs.getString("accounts_v2", null)
-        if (saved != null) {
-            val array = JSONArray(saved)
-            repeat(array.length()) {
-                val item = array.getJSONObject(it)
-                users.add(WebUser(item.getString("id"), item.getString("name"), item.getString("username"),
-                    item.getString("salt"), item.getString("hash"), item.getBoolean("active"), item.optLong("legacyUntil")))
+        users += WebUser(ADMIN_ID, "Administrador", "admin", "admin", "admin")
+        val saved = JSONArray(prefs.getString("users_json", "[]"))
+        repeat(saved.length()) { index ->
+            val item = saved.getJSONObject(index)
+            val user = WebUser(
+                item.getString("id"), item.getString("name"), item.getString("username"),
+                item.getString("password"), item.getString("role"), item.optString("phone"),
+                item.optBoolean("active", true)
+            )
+            if (user.username != "admin" && user.id != ADMIN_ID) users += user
+        }
+        if (!prefs.getBoolean(DEMO_ACCOUNTS_SEEDED, false)) {
+            var changed = false
+            demoAccounts.forEach { account ->
+                val existing = users.firstOrNull { it.username == account.username }
+                if (existing == null) {
+                    users += account
+                    changed = true
+                } else if (existing.role != account.role || existing.password != account.password || !existing.active) {
+                    var login = "${account.username}_demo"
+                    var suffix = 2
+                    while (users.any { it.username == login }) login = "${account.username}_demo${suffix++}"
+                    users += account.copy(id = UUID.randomUUID().toString(), username = login,
+                        name = "${account.name} (alternativo)")
+                    changed = true
+                }
             }
-        } else {
-            val legacy = JSONArray(prefs.getString("users", "[]"))
-            repeat(legacy.length()) {
-                val item = legacy.getJSONObject(it)
-                val salt = random()
-                users.add(WebUser(item.getString("id"), item.getString("name"), "usuario${it + 1}", salt,
-                    derive(item.getString("key"), salt), item.getBoolean("active"), System.currentTimeMillis() + 7 * 86_400_000L))
+            if (changed) persist()
+            check(prefs.edit().putBoolean(DEMO_ACCOUNTS_SEEDED, true).commit()) {
+                "Não foi possível registrar a inicialização das contas de demonstração"
             }
-            if (users.isEmpty()) {
-                val password = prefs.getString("secret", null) ?: random().take(20)
-                initialPassword = password
-                val salt = random()
-                users.add(WebUser(UUID.randomUUID().toString(), "Administrador", "admin", salt, derive(password, salt)))
-            }
-            persist()
         }
     }
+
     private fun persist() {
-        check(prefs.edit().putString("accounts_v2", JSONArray(users.map { JSONObject()
-            .put("id", it.id).put("name", it.name).put("username", it.username).put("salt", it.salt)
-            .put("hash", it.hash).put("active", it.active).put("legacyUntil", it.legacyUntil) }).toString())
-            .remove("users").remove("secret").commit())
-    }
-    private fun username(value: String): String = value.trim().lowercase(java.util.Locale.ROOT).also {
-        require(it.matches(Regex("[a-z0-9_.-]{3,40}"))) { "Login: 3–40 letras, números, ponto, _ ou -" }
-    }
-    @Synchronized fun add(name: String, login: String, password: String): WebUser {
-        val normalized = username(login)
-        require(name.trim().length in 1..60 && users.size < 16 && users.none { it.username == normalized }) { "Nome/login inválido, duplicado ou limite atingido" }
-        require(password.length in 12..256) { "Use senha de 12 a 256 caracteres" }
-        val salt = random()
-        return WebUser(UUID.randomUUID().toString(), name.trim(), normalized, salt, derive(password, salt))
-            .also { users.add(it); persist() }
-    }
-    @Synchronized fun edit(id: String, name: String, login: String) {
-        val index = users.indexOfFirst { it.id == id }; require(index >= 0)
-        val normalized = username(login)
-        require(name.trim().length in 1..60 && users.none { it.id != id && it.username == normalized }) { "Nome/login inválido ou duplicado" }
-        users[index] = users[index].copy(name = name.trim(), username = normalized)
-        revoke(id); persist()
-    }
-    @Synchronized fun setActive(id: String, active: Boolean) {
-        val index = users.indexOfFirst { it.id == id }; require(index >= 0)
-        require(active || !users[index].active || users.count { it.active } > 1) { "Mantenha ao menos um usuário ativo" }
-        users[index] = users[index].copy(active = active); revoke(id); persist()
-    }
-    @Synchronized fun delete(id: String) {
-        val user = users.first { it.id == id }
-        require(!user.active || users.count { it.active } > 1) { "Mantenha ao menos um usuário ativo" }
-        users.remove(user); revoke(id); persist()
-    }
-    @Synchronized fun resetPassword(id: String, password: String) {
-        require(password.length in 12..256) { "Use senha de 12 a 256 caracteres" }
-        val index = users.indexOfFirst { it.id == id }; require(index >= 0)
-        val salt = random()
-        users[index] = users[index].copy(salt = salt, hash = derive(password, salt), legacyUntil = 0)
-        initialPassword = null; revoke(id); persist()
-    }
-    @Synchronized fun revoke(id: String) { sessions.entries.removeAll { it.value.userId == id } }
-    @Synchronized fun login(login: String, password: String, peer: String): Pair<Int, String?> {
-        val now = System.currentTimeMillis()
-        attempts.entries.removeAll { now - it.value.second >= 60_000 }
-        if ((attempts[peer]?.first ?: 0) >= 5 || (attempts["*"]?.first ?: 0) >= 30) return 429 to null
-        for (key in listOf(peer, "*")) {
-            val old = attempts[key]
-            attempts[key] = ((old?.first ?: 0) + 1) to (old?.second ?: now)
+        val savedUsers = users.filter { it.id != ADMIN_ID }.map { user ->
+            JSONObject().put("id", user.id).put("name", user.name).put("username", user.username)
+                .put("password", user.password).put("role", user.role).put("phone", user.phone)
+                .put("active", user.active)
         }
-        if (password.length !in 1..256 || login.length > 40) return 401 to null
-        val user = users.firstOrNull { it.username == login.trim().lowercase(java.util.Locale.ROOT) }
-        val derived = derive(password, user?.salt ?: "0".repeat(48))
-        if (user == null || !user.active || user.legacyUntil != 0L && now > user.legacyUntil ||
-            !MessageDigest.isEqual(derived.toByteArray(), user.hash.toByteArray())) return 401 to null
-        sessions.entries.removeAll { it.value.expires <= now }
-        if (sessions.size >= 128) sessions.remove(sessions.keys.first())
-        val token = random()
-        sessions[token] = Session(user.id, now + 8 * 60 * 60_000)
-        attempts.remove(peer)
+        check(prefs.edit().putString("users_json", JSONArray(savedUsers).toString()).commit()) {
+            "Não foi possível salvar usuários"
+        }
+    }
+
+    private fun validateIdentity(name: String, username: String) {
+        require(name.trim().length in 1..60) { "Nome inválido" }
+        require(username.matches(Regex("[a-z0-9_.-]{3,40}")) && username != "admin") {
+            "Login inválido ou reservado"
+        }
+    }
+
+    private fun validateRole(role: String) {
+        require(role in setOf("student", "professor", "staff")) { "Perfil inválido" }
+    }
+
+    private fun validatePhone(phone: String) {
+        require(phone.isEmpty() || phone.matches(Regex("\\+[1-9][0-9]{7,14}"))) {
+            "Telefone deve usar formato internacional +55…"
+        }
+    }
+
+    @Synchronized fun add(
+        name: String,
+        login: String,
+        password: String,
+        role: String = "student",
+        phone: String = ""
+    ): WebUser {
+        validateIdentity(name.trim(), login.trim().lowercase())
+        validateRole(role)
+        validatePhone(phone.trim())
+        require(role != "staff" || phone.isNotBlank()) { "Usuário staff precisa de WhatsApp" }
+        require(password.length in 1..128) { "Senha obrigatória (até 128 caracteres)" }
+        require(users.size < 36 && users.none { it.username == login.trim().lowercase() }) {
+            "Login duplicado ou limite de usuários atingido"
+        }
+        return WebUser(UUID.randomUUID().toString(), name.trim(), login.trim().lowercase(),
+            password, role, phone.trim()).also { users += it; persist() }
+    }
+
+    @Synchronized fun edit(
+        id: String,
+        name: String,
+        login: String,
+        role: String = users.firstOrNull { it.id == id }?.role ?: "student",
+        phone: String = users.firstOrNull { it.id == id }?.phone.orEmpty(),
+        password: String? = null
+    ) {
+        require(id != ADMIN_ID) { "O administrador fixo não pode ser alterado" }
+        val index = users.indexOfFirst { it.id == id }
+        require(index >= 0) { "Usuário desconhecido" }
+        validateIdentity(name.trim(), login.trim().lowercase())
+        validateRole(role)
+        validatePhone(phone.trim())
+        require(role != "staff" || phone.isNotBlank()) { "Usuário staff precisa de WhatsApp" }
+        require(users.none { it.id != id && it.username == login.trim().lowercase() }) {
+            "Login duplicado"
+        }
+        if (password != null) require(password.length in 1..128) { "Senha inválida" }
+        users[index] = users[index].copy(
+            name = name.trim(), username = login.trim().lowercase(), role = role,
+            phone = phone.trim(), password = password ?: users[index].password
+        )
+        revoke(id)
+        persist()
+    }
+
+    @Synchronized fun setActive(id: String, active: Boolean) {
+        require(id != ADMIN_ID) { "O administrador fixo não pode ser desativado" }
+        val index = users.indexOfFirst { it.id == id }
+        require(index >= 0) { "Usuário desconhecido" }
+        users[index] = users[index].copy(active = active)
+        revoke(id)
+        persist()
+    }
+
+    @Synchronized fun delete(id: String) {
+        require(id != ADMIN_ID) { "O administrador fixo não pode ser excluído" }
+        val user = users.firstOrNull { it.id == id } ?: throw IllegalArgumentException("Usuário desconhecido")
+        users.remove(user)
+        revoke(id)
+        persist()
+    }
+
+    @Synchronized fun login(login: String, password: String, peer: String): Pair<Int, String?> {
+        @Suppress("UNUSED_VARIABLE") val sourceAddress = peer
+        val user = users.firstOrNull { it.username == login.trim().lowercase() }
+        if (user == null || !user.active || user.password != password) return 401 to null
+        val token = UUID.randomUUID().toString()
+        sessions[token] = user.id
         return 200 to token
     }
-    @Synchronized fun acceptsSession(token: String): Boolean {
-        val session = sessions[token] ?: return false
-        return session.expires > System.currentTimeMillis() && users.any { it.id == session.userId && it.active }
+
+    @Synchronized fun acceptsSession(token: String): Boolean =
+        sessions[token]?.let { id -> users.any { it.id == id && it.active } } == true
+
+    @Synchronized fun roleForSession(token: String): String? =
+        sessions[token]?.let { id -> users.firstOrNull { it.id == id && it.active }?.role }
+
+    @Synchronized fun userForSession(token: String): WebUser? =
+        sessions[token]?.let { id -> users.firstOrNull { it.id == id && it.active } }
+
+    @Synchronized fun logout(token: String) {
+        sessions.remove(token)
     }
-    @Synchronized fun logout(token: String) { sessions.remove(token) }
+
+    @Synchronized fun revoke(id: String) {
+        sessions.entries.removeAll { it.value == id }
+    }
+
     companion object {
-        private fun random() = ByteArray(24).also(SecureRandom()::nextBytes).joinToString("") { "%02x".format(it) }
-        private fun derive(password: String, salt: String): String {
-            val spec = PBEKeySpec(password.toCharArray(), salt.toByteArray(), 210_000, 256)
-            return try { SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
-                .joinToString("") { "%02x".format(it) } } finally { spec.clearPassword() }
-        }
+        private const val ADMIN_ID = "prototype-admin"
+        private const val DEMO_ACCOUNTS_SEEDED = "role_demo_accounts_seeded"
+        private val demoAccounts = listOf(
+            WebUser("prototype-student", "Aluno (demonstração)", "aluno", "aluno", "student"),
+            WebUser("prototype-professor", "Professor (demonstração)", "professor", "professor", "professor"),
+            WebUser("prototype-staff", "Staff (demonstração)", "staff", "staff", "staff")
+        )
     }
 }

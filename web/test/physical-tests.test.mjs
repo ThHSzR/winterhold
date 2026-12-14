@@ -15,6 +15,7 @@ async function page() {
     state.selectedDeviceId = 'lab'; state.physicalTests = [{ deviceId: 'lab', name: '<img src=x>',
       temperature: 0, humidity: null, presence: false, presenceAt: 1000, lastSeen: 1000,
       state: 'LOW', relayAt: 1000, available: true, pending: false,
+      irAvailable: true, acPower: false, acTemperature: 25, acStatus: 'COOLIX pronto',
       ir: { protocol: '<script>', bits: 152, repeat: true, code: '<b>11DA</b>', receivedAt: 1000 } }];`, context);
   return { context, render: () => vm.runInContext('physicalTestsPage()', context) };
 }
@@ -31,7 +32,10 @@ test('physical diagnostics show timestamps, nulls, PIR and IR safely without sen
   assert.match(html, /&lt;b&gt;11DA&lt;\/b&gt;/);
   assert.doesNotMatch(html, /<script>|<img src=x>/);
   assert.match(html, /data-action="toggle-relay" data-id="lab" >Definir saída HIGH/);
-  assert.match(html, /disabled>Enviar temperatura por IR/);
+  assert.match(html, /Ar-condicionado COOLIX/);
+  assert.match(html, /COOLIX · 24 bits · sem repetição extra/);
+  assert.match(html, /data-action="set-ac-power"/);
+  assert.match(html, /data-action="set-ac-temperature"/);
 });
 
 test('relay is disabled with stale state, pending command, missing MQTT or different selection', async () => {

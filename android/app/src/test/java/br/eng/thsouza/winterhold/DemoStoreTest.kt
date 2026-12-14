@@ -5,6 +5,146 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DemoStoreTest {
+    @Test fun staleHighPresenceDoesNotKeepAnEmptyRoomOn() {
+        val guard = AcPresenceGuard()
+        val room = "sala-02"
+        guard.updateActiveRooms(setOf(room), 100_000L, mapOf(room to (true to 0L)))
+        assertEquals(setOf(room), guard.updateActiveRooms(setOf(room), 400_000L, emptyMap()))
+    }
+
+    @Test fun collectionPointsCanBeAddedAndRemovedWithoutRemovingTestPoint() {
+        val store = DemoStore().apply { liveMode = true }
+        val testPoint = EnvironmentProfile(
+            EnvironmentProfile.TEST_POINT_ID, "Ponto de testes", "lab",
+            isTestPoint = true
+        )
+        store.saveEnvironment(testPoint)
+        store.saveEnvironment(EnvironmentProfile("sala-02", "Sala 02", "classroom"))
+
+        assertEquals(2, store.environments.size)
+        store.removeEnvironment("sala-02")
+        assertFalse(store.environments.containsKey("sala-02"))
+        assertThrows(IllegalArgumentException::class.java) {
+            store.removeEnvironment(EnvironmentProfile.TEST_POINT_ID)
+        }
+    }
+
+    @Test fun estimatedDoorStatePersistsWithItsUpdateTime() {
+        val store = DemoStore().apply {
+            liveMode = true
+            saveEnvironment(EnvironmentProfile("sala-02", "Sala 02", doorType = "electric",
+                guardStaffId = "staff-01", doorState = "open", doorStateAt = 123_456L))
+        }
+
+        val restored = DemoStore().apply { restoreJson(store.savedJson()) }
+        val room = restored.environments.getValue("sala-02")
+        assertEquals("open", room.doorState)
+        assertEquals(123_456L, room.doorStateAt)
+
+        val legacyState = JSONObject(store.savedJson()).put("version", 6).apply {
+            getJSONArray("environments").getJSONObject(0).apply {
+                remove("doorState")
+                remove("doorStateAt")
+            }
+        }
+        val migrated = DemoStore().apply { restoreJson(legacyState.toString()) }
+        assertEquals("closed", migrated.environments.getValue("sala-02").doorState)
+        assertEquals(0L, migrated.environments.getValue("sala-02").doorStateAt)
+    }
+
+    @Test fun roomAccessLogPersistsActorActionAndResult() {
+        val store = DemoStore()
+        val entry = DoorAccessLogEntry(
+            deviceId = "sala-02", roomName = "Sala 02", time = 123_456L,
+            actorId = "staff-01", actorName = "Vigia", actorRole = "staff",
+            action = "open", method = "whatsapp", status = "pending",
+            detail = "Solicitação de abertura ao staff."
+        )
+        store.addDoorAccessLog(entry)
+        store.updateDoorAccessLog(entry.id, "completed", "Solicitação enviada ao staff.")
+
+        val restored = DemoStore().apply { restoreJson(store.savedJson()) }
+        assertEquals(entry.copy(status = "completed", detail = "Solicitação enviada ao staff."),
+            restored.doorAccessLogs.single())
+
+        val legacy = JSONObject(store.savedJson()).put("version", 8).apply { remove("doorAccessLogs") }
+        assertTrue(DemoStore().apply { restoreJson(legacy.toString()) }.doorAccessLogs.isEmpty())
+    }
+
+    @Test fun weeklyAcSchedulesValidateAndPersistForTheirRoom() {
+        val store = DemoStore().apply {
+            liveMode = true
+            saveEnvironment(EnvironmentProfile("sala-02", "Sala 02"))
+            saveEnvironment(EnvironmentProfile("sala-03", "Sala 03"))
+        }
+        val schedule = AcSchedule("sexta-16", "sala-02", setOf(5), "16:00", "18:00")
+        val overlapping = AcSchedule("sexta-17", "sala-02", setOf(5), "17:00", "19:00")
+        val adjacent = AcSchedule("sexta-18", "sala-02", setOf(5), "18:00", "20:00")
+        val otherRoom = overlapping.copy(id = "sala-03-17", deviceId = "sala-03")
+        store.saveSchedule(schedule)
+        store.saveSchedule(adjacent)
+        store.saveSchedule(otherRoom)
+        assertThrows(IllegalArgumentException::class.java) { store.saveSchedule(overlapping) }
+        assertThrows(IllegalArgumentException::class.java) {
+            store.saveSchedule(schedule.copy(id = "domingo", days = setOf(7)))
+        }
+
+        val restored = DemoStore().apply { restoreJson(store.savedJson()) }
+        assertEquals(listOf(schedule, adjacent, otherRoom), restored.acSchedules.toList())
+        assertEquals(setOf("sexta-16", "sala-03-17"),
+            restored.activeSchedulesAt(5, 17 * 60).map { it.id }.toSet())
+        assertEquals(setOf("sexta-18"), restored.activeSchedulesAt(5, 19 * 60).map { it.id }.toSet())
+        assertTrue(restored.activeSchedulesAt(5, 20 * 60).isEmpty())
+        assertThrows(IllegalArgumentException::class.java) {
+            store.saveSchedule(schedule.copy(id = "invalid-hour", start = "18:00", end = "16:00"))
+        }
+    }
+
+    @Test fun legacySchedulesDropSundayAndConflictingWeekdaysDuringMigration() {
+        val store = DemoStore().apply {
+            liveMode = true
+            saveEnvironment(EnvironmentProfile("sala-02", "Sala 02"))
+        }
+        val root = JSONObject(store.savedJson()).put("version", 7)
+        root.put("acSchedules", org.json.JSONArray().apply {
+            put(JSONObject().put("id", "first").put("deviceId", "sala-02")
+                .put("days", org.json.JSONArray(listOf(5, 7))).put("start", "16:00").put("end", "18:00"))
+            put(JSONObject().put("id", "second").put("deviceId", "sala-02")
+                .put("days", org.json.JSONArray(listOf(5, 6, 7))).put("start", "17:00").put("end", "19:00"))
+            put(JSONObject().put("id", "sunday-only").put("deviceId", "sala-02")
+                .put("days", org.json.JSONArray(listOf(7))).put("start", "10:00").put("end", "11:00"))
+        })
+
+        val restored = DemoStore().apply { restoreJson(root.toString()) }
+        assertEquals(listOf("first", "second"), restored.acSchedules.map { it.id })
+        assertEquals(setOf(5), restored.acSchedules[0].days)
+        assertEquals(setOf(6), restored.acSchedules[1].days)
+        assertTrue(restored.scheduleMigrationNotice.isNotBlank())
+    }
+
+    @Test fun presenceGuardStartsAtScheduleTimeAndShutsOffOnceAfterEmptyWindow() {
+        val guard = AcPresenceGuard()
+        val room = "sala-02"
+        assertTrue(guard.updateActiveRooms(setOf(room), 0L, emptyMap()).isEmpty())
+        guard.observePresence(room, detected = true, receivedAt = 60_000L)
+        assertTrue(guard.updateActiveRooms(setOf(room), 299_999L, emptyMap()).isEmpty())
+        assertTrue(guard.updateActiveRooms(setOf(room), 300_000L, emptyMap()).isEmpty())
+
+        assertTrue(guard.updateActiveRooms(setOf(room), 1_200_000L, emptyMap()).isEmpty())
+        assertEquals(setOf(room), guard.updateActiveRooms(setOf(room), 1_500_000L, emptyMap()))
+        assertTrue(guard.updateActiveRooms(setOf(room), 1_800_000L, emptyMap()).isEmpty())
+
+        assertTrue(guard.updateActiveRooms(emptySet(), 1_900_000L, emptyMap()).isEmpty())
+        assertTrue(guard.updateActiveRooms(setOf(room), 2_000_000L, emptyMap()).isEmpty())
+    }
+
+    @Test fun presenceAlreadyDetectedAtScheduleStartCountsForTheFirstWindow() {
+        val guard = AcPresenceGuard()
+        val room = "sala-02"
+        assertTrue(guard.updateActiveRooms(setOf(room), 0L, mapOf(room to (true to 0L))).isEmpty())
+        assertTrue(guard.updateActiveRooms(setOf(room), 300_000L, emptyMap()).isEmpty())
+    }
+
     @Test fun acknowledgingAndRestartingDoesNotRearmTheSameDemoViolation() {
         val store = DemoStore().apply { liveMode = false }
         val profile = store.demoEnvironments.getValue("demo_sala01")
@@ -104,7 +244,7 @@ class DemoStoreTest {
         assertThrows(IllegalArgumentException::class.java) {
             store.saveEnvironment(valid.copy(temperatureMin = 28f, temperatureMax = 26f))
         }
-        assertEquals(valid, store.environments["sala-01"])
+        assertEquals(valid.copy(isTestPoint = true), store.environments["sala-01"])
         assertThrows(IllegalArgumentException::class.java) {
             store.saveEnvironment(valid.copy(icon = "<script>"))
         }

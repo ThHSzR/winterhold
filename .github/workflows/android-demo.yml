@@ -3,7 +3,7 @@ name: Android demo
 on:
   pull_request:
   push:
-    branches: [APK, main]
+    branches: [APK, main, ESP]
   workflow_dispatch:
 
 permissions:
@@ -104,5 +104,9 @@ jobs:
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add dist/winterhold-demo-debug.apk
-          git commit -m 'build: publish integrated Android APK'
+          if git diff --cached --quiet; then
+            echo 'APK unchanged; nothing to publish'
+            exit 0
+          fi
+          git commit -m 'build: publish integrated Android APK [skip ci]'
           git push origin HEAD:main

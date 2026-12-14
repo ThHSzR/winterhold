@@ -17,12 +17,12 @@ class DeviceSetupTest {
         if (args.getString("configureDevice") != "true") return
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
-        val password = args.getString("adminPassword") ?: error("Provide adminPassword")
+        require(args.getString("adminPassword", "admin") == "admin") { "Prototype administrator is fixed" }
         instrumentation.runOnMainSync {
             DemoCentral.ensureStarted(context)
             val users = DemoCentral.webUsers!!
             val admin = users.users.first { it.username == "admin" }
-            users.resetPassword(admin.id, password)
+            check(admin.password == "admin")
             if (args.getString("resetTestState") == "true") {
                 DemoCentral.store.restoreJson(DemoStore().savedJson())
                 DeliverySettings(context).apply { smtpHost = ""; smtpUser = ""; smtpFrom = ""; smtpPassword = "" }

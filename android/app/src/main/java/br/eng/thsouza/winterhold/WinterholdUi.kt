@@ -120,6 +120,39 @@ private val WinterholdColors = darkColorScheme(
     error = Red
 )
 
+@Composable
+private fun PrototypeLoginScreen() {
+    var username by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    Surface(Modifier.fillMaxSize(), color = Ink) {
+        Column(
+            Modifier.fillMaxSize().padding(24.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text("Winterhold", fontSize = 30.sp, fontWeight = FontWeight.Bold, color = Ice)
+            Spacer(Modifier.height(18.dp))
+            Text("Contas demo: admin/admin · aluno/aluno · professor/professor · staff/staff",
+                color = Amber, fontSize = 12.sp)
+            Spacer(Modifier.height(16.dp))
+            OutlinedTextField(username, { username = it }, label = { Text("Usuário") },
+                singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(password, { password = it }, label = { Text("Senha") },
+                singleLine = true, visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                modifier = Modifier.fillMaxWidth())
+            if (DemoCentral.currentLoginError.isNotBlank()) {
+                Text(DemoCentral.currentLoginError, color = Red)
+            }
+            Button(
+                onClick = { DemoCentral.loginLocal(username, password) },
+                modifier = Modifier.fillMaxWidth().padding(top = 12.dp)
+            ) { Text("Entrar") }
+            Text("Contas locais de protótipo em JSON. O staff demo precisa de WhatsApp configurado para portas não elétricas. Não usar em produção.",
+                color = Muted, fontSize = 12.sp)
+        }
+    }
+}
+
 private enum class Screen(val label: String, val icon: ImageVector) {
     HOME("Início", Icons.Outlined.Home),
     ENVIRONMENTS("Ambientes", Icons.Outlined.Place),
@@ -134,8 +167,15 @@ private enum class Screen(val label: String, val icon: ImageVector) {
 @Composable
 fun WinterholdApp(store: DemoStore = remember { DemoStore() }) {
     var screen by remember { mutableStateOf(Screen.HOME) }
+    val context = LocalContext.current
+    LaunchedEffect(Unit) { DemoCentral.prepare(context.applicationContext) }
+    LaunchedEffect(DemoCentral.currentUserRole) { screen = Screen.HOME }
 
     MaterialTheme(colorScheme = WinterholdColors) {
+        if (DemoCentral.currentUserRole.isBlank()) {
+            PrototypeLoginScreen()
+            return@MaterialTheme
+        }
         Scaffold(
             containerColor = Ink,
             topBar = {
@@ -152,12 +192,17 @@ fun WinterholdApp(store: DemoStore = remember { DemoStore() }) {
                         }
                     },
                     actions = {
-                        if (screen == Screen.ALERTS) { TextButton(onClick = { screen = Screen.PEOPLE }) { Text("Equipe") } }
-                        if (screen != Screen.SETTINGS) {
+                        if (DemoCentral.currentUserRole == "admin" && screen == Screen.ALERTS) {
+                            TextButton(onClick = { screen = Screen.PEOPLE }) { Text("Equipe") }
+                        }
+                        TextButton(onClick = { DemoCentral.logoutLocal(); screen = Screen.HOME }) {
+                            Text("Sair")
+                        }
+                        if (DemoCentral.currentUserRole == "admin" && screen != Screen.SETTINGS) {
                             IconButton(onClick = { screen = Screen.SETTINGS }) {
                                 Icon(Icons.Outlined.Settings, contentDescription = "Abrir ajustes")
                             }
-                        } else {
+                        } else if (screen == Screen.SETTINGS) {
                             TextButton(onClick = { screen = Screen.HOME }) { Text("Fechar") }
                         }
                     }
@@ -165,7 +210,14 @@ fun WinterholdApp(store: DemoStore = remember { DemoStore() }) {
             },
             bottomBar = {
                 NavigationBar(containerColor = Panel) {
-                    listOf(Screen.HOME, Screen.ENVIRONMENTS, Screen.TESTS, Screen.ALERTS, Screen.HISTORY).forEach { item ->
+                    val roleScreens = when (DemoCentral.currentUserRole) {
+                        "student" -> listOf(Screen.HOME)
+                        "professor", "staff" -> listOf(Screen.HOME, Screen.ENVIRONMENTS)
+                        "admin" -> listOf(Screen.HOME, Screen.ENVIRONMENTS, Screen.TESTS,
+                            Screen.ALERTS, Screen.HISTORY)
+                        else -> listOf(Screen.HOME)
+                    }
+                    roleScreens.forEach { item ->
                         NavigationBarItem(
                             selected = screen == item,
                             onClick = { screen = item },
@@ -250,6 +302,56 @@ private fun PhysicalTestsScreen(store: DemoStore, modifier: Modifier) {
                         Icons.Outlined.Thermostat, Modifier.weight(1f))
                     TestMetricCard("Umidade", formatValue(latest?.humidity), "%",
                         Icons.Outlined.WaterDrop, Modifier.weight(1f))
+                }
+            }
+            item {
+                PanelCard {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Ar-condicionado COOLIX", fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f))
+                            StatusPill(if (DemoCentral.testAcPower) "LIGADO" else "DESLIGADO",
+                                if (DemoCentral.testAcPower) Ice else Muted)
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = { DemoCentral.sendTestAc(deviceId, true) },
+                                enabled = deviceId != null && DemoCentral.canSendTestIr(deviceId),
+                                modifier = Modifier.weight(1f)
+                            ) { Text("Ligar") }
+                            OutlinedButton(
+                                onClick = { DemoCentral.sendTestAc(deviceId, false) },
+                                enabled = deviceId != null && DemoCentral.canSendTestIr(deviceId),
+                                modifier = Modifier.weight(1f)
+                            ) { Text("Desligar") }
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    val next = (DemoCentral.testAcTemperature - 1).coerceIn(17, 30)
+                                    DemoCentral.sendTestAc(deviceId, true, next)
+                                },
+                                enabled = deviceId != null && DemoCentral.canSendTestIr(deviceId)
+                            ) { Text("−") }
+                            Text("${DemoCentral.testAcTemperature} °C",
+                                modifier = Modifier.weight(1f),
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                fontWeight = FontWeight.Bold)
+                            OutlinedButton(
+                                onClick = {
+                                    val next = (DemoCentral.testAcTemperature + 1).coerceIn(17, 30)
+                                    DemoCentral.sendTestAc(deviceId, true, next)
+                                },
+                                enabled = deviceId != null && DemoCentral.canSendTestIr(deviceId)
+                            ) { Text("+") }
+                        }
+                        Text(DemoCentral.testAcStatus, color = Muted, fontSize = 12.sp)
+                        Text("COOLIX · 24 bits · sem repetição extra",
+                            color = Muted, fontSize = 11.sp)
+                    }
                 }
             }
             item {
@@ -437,6 +539,28 @@ private fun MetricTile(metric: Metric, value: Float?, hint: String) {
 private fun HomeScreen(store: DemoStore, modifier: Modifier,
                        onAlerts: () -> Unit, onHistory: () -> Unit, onEnvironments: () -> Unit) {
     val latest = store.latest
+    if (DemoCentral.currentUserRole != "admin") {
+        LazyColumn(modifier, contentPadding = PaddingValues(18.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            item {
+                PageTitle(store.selectedEnvironment?.name ?: "Sala",
+                    "${DemoCentral.currentUserName} · ${store.selectedDeviceId ?: "selecione uma sala"}")
+            }
+            if (DemoCentral.can(DemoCentral.currentUserRole, "air")) {
+                item { AirConditionerControls(store) }
+            }
+            if (store.selectedEnvironment != null &&
+                DemoCentral.can(DemoCentral.currentUserRole, "door")) {
+                item {
+                    RoomDoorControl(store, canOperate = true)
+                }
+            }
+            if (DemoCentral.can(DemoCentral.currentUserRole, "schedule")) {
+                item { AcScheduleEditor(store) }
+            }
+        }
+        return
+    }
     LazyColumn(modifier, contentPadding = PaddingValues(18.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp)) {
         item { PageTitle("Sua central", "ESP32 → celular → acesso web") }
@@ -488,7 +612,10 @@ private fun HomeScreen(store: DemoStore, modifier: Modifier,
                 }
             }
         }
-        if (store.liveMode) item { AirConditionerControls(store) }
+        if (store.liveMode) {
+            item { AirConditionerControls(store) }
+            if (store.selectedEnvironment != null) item { RoomDoorControl(store, canOperate = true) }
+        }
         item {
             PanelCard {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -501,48 +628,47 @@ private fun HomeScreen(store: DemoStore, modifier: Modifier,
         item { SectionTitle("Eventos recentes", "Ver todos", onAlerts) }
         items(store.events.filter { if (store.liveMode) !it.simulated && it.deviceId == store.selectedDeviceId else it.simulated && it.deviceId == store.selectedDemoId }
             .take(2), key = { it.id }) { event -> EventCard(event, store, compact = true) }
-        item { Text("A saída do relé depende da montagem e da polaridade do módulo. O envio IR de temperatura ficará disponível após identificar o protocolo do controle.",
+        item { Text("A saída do relé depende da montagem e da polaridade do módulo. Os comandos IR usam o protocolo COOLIX de 24 bits.",
             color = Muted, fontSize = 11.sp) }
     }
 }
 
 @Composable
 private fun AirConditionerControls(store: DemoStore) {
-    var targetTemperature by remember { mutableStateOf(24f) }
+    var targetTemperature by remember { mutableStateOf(DemoCentral.testAcTemperature.toFloat()) }
     val deviceId = store.selectedDeviceId
     val relay = deviceId?.let(DemoCentral.testRelayStates::get)
     val relayConfirmed = deviceId?.let { DemoCentral.canToggleTestRelay(it) } == true
+    val irAvailable = deviceId?.let { DemoCentral.canSendTestIr(it) } == true
 
     PanelCard {
         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
             SectionTitle("Controle do ar-condicionado")
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Saída do relé", color = Muted, modifier = Modifier.weight(1f))
-                StatusPill(
-                    if (relayConfirmed) relay?.first ?: "AGUARDANDO" else "SEM ESTADO ATUAL",
-                    if (relayConfirmed) {
-                        if (relay?.first == "HIGH") Ice else Muted
-                    } else Amber
-                )
-            }
-            Button(
-                onClick = { deviceId?.let { DemoCentral.toggleTestRelay(it) } },
-                enabled = relayConfirmed,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(when {
-                    deviceId == null -> "Aguardando dispositivo"
-                    !relayConfirmed -> "Aguardando confirmação do relé"
-                    relay?.first == "HIGH" -> "Definir saída LOW"
-                    else -> "Definir saída HIGH"
-                })
-            }
-            if (deviceId != null && !relayConfirmed) {
-                Text("O controle só é liberado após receber estado do relé e telemetria recentes do ESP.",
-                    color = Muted, fontSize = 12.sp)
-            }
-            DemoCentral.testCommandStatus.takeIf { it.isNotBlank() }?.let {
-                Text(it, color = Muted, fontSize = 12.sp)
+            if (DemoCentral.currentUserRole == "admin") {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Saída manual do relé", color = Muted, modifier = Modifier.weight(1f))
+                    StatusPill(
+                        if (relayConfirmed) relay?.first ?: "AGUARDANDO" else "SEM ESTADO ATUAL",
+                        if (relayConfirmed) {
+                            if (relay?.first == "HIGH") Ice else Muted
+                        } else Amber
+                    )
+                }
+                Button(
+                    onClick = { deviceId?.let { DemoCentral.toggleTestRelay(it) } },
+                    enabled = relayConfirmed,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(when {
+                        deviceId == null -> "Aguardando dispositivo"
+                        !relayConfirmed -> "Aguardando confirmação do relé"
+                        relay?.first == "HIGH" -> "Definir saída LOW"
+                        else -> "Definir saída HIGH"
+                    })
+                }
+                DemoCentral.testCommandStatus.takeIf { it.isNotBlank() }?.let {
+                    Text(it, color = Muted, fontSize = 12.sp)
+                }
             }
 
             HorizontalDivider(color = Color(0xFF36515A))
@@ -553,14 +679,181 @@ private fun AirConditionerControls(store: DemoStore) {
             Slider(
                 value = targetTemperature,
                 onValueChange = { targetTemperature = it },
-                valueRange = 16f..30f,
-                steps = 13
+                valueRange = 17f..30f,
+                steps = 12,
+                enabled = irAvailable
             )
-            Button(onClick = {}, enabled = false, modifier = Modifier.fillMaxWidth()) {
-                Text("Enviar temperatura por IR")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = { deviceId?.let { DemoCentral.sendTestAc(it, true) } },
+                    enabled = irAvailable,
+                    modifier = Modifier.weight(1f)
+                ) { Text("Ligar IR") }
+                OutlinedButton(
+                    onClick = { deviceId?.let { DemoCentral.sendTestAc(it, false) } },
+                    enabled = irAvailable,
+                    modifier = Modifier.weight(1f)
+                ) { Text("Desligar IR") }
             }
-            Text("Envio IR indisponível até identificar o protocolo do controle do ar.",
+            Button(
+                onClick = { deviceId?.let { DemoCentral.sendTestAc(it, true, targetTemperature.toInt()) } },
+                enabled = irAvailable,
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("Enviar ${targetTemperature.toInt()} °C por IR") }
+            Text(DemoCentral.testAcStatus, color = Muted, fontSize = 12.sp)
+            Text("COOLIX · 24 bits · sem repetição extra",
                 color = Muted, fontSize = 12.sp)
+        }
+    }
+}
+
+@Composable
+private fun RoomDoorControl(store: DemoStore, canOperate: Boolean) {
+    val room = store.selectedEnvironment
+    PanelCard {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            SectionTitle("Acesso à sala")
+            Text(if (room?.doorType != "other") "Porta elétrica · pulso no relé do ESP"
+                else "Porta não elétrica · solicitação ao guarda staff atribuído",
+                color = Muted, fontSize = 12.sp)
+            Text("Responsável: ${room?.let { profile ->
+                DemoCentral.webUsers?.users?.firstOrNull { it.id == profile.guardStaffId }?.name
+            } ?: "não atribuído"}", color = Muted, fontSize = 12.sp)
+            Text("Último estado: ${if (room?.doorState == "open") "ABERTA" else "FECHADA"}" +
+                (if ((room?.doorStateAt ?: 0L) > 0L) " · ${dateOf(room?.doorStateAt ?: 0L)}" else " · estado inicial registrado"),
+                fontWeight = FontWeight.SemiBold)
+            val isOpen = room?.doorState == "open"
+            val electric = room?.doorType != "other"
+            val canClose = canOperate && (!electric ||
+                DemoCentral.currentUserRole in setOf("staff", "admin"))
+            if (canOperate && (!isOpen || canClose)) {
+                Button(
+                    onClick = {
+                        room?.let {
+                            runCatching {
+                                if (isOpen) DemoCentral.closeRoomDoor(it.deviceId, DemoCentral.currentUserRole)
+                                else DemoCentral.openRoomDoor(it.deviceId, DemoCentral.currentUserRole)
+                            }.onFailure { error -> DemoCentral.doorStatus = error.message.orEmpty() }
+                        }
+                    },
+                    enabled = store.liveMode && room != null &&
+                        (isOpen || !electric || DemoCentral.mqttStatus.startsWith("Recebendo")),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(when {
+                        isOpen && electric -> "Registrar porta fechada"
+                        isOpen -> "Solicitar fechamento via WhatsApp"
+                        !electric -> "Solicitar abertura via WhatsApp"
+                        else -> "Abrir porta"
+                    })
+                }
+            } else if (isOpen && electric && DemoCentral.currentUserRole == "professor") {
+                Text("O staff registra o fechamento após fechar a porta presencialmente.",
+                    color = Muted, fontSize = 12.sp)
+            }
+            Text(DemoCentral.doorStatus, color = Muted, fontSize = 12.sp)
+            Text(if (electric) {
+                "O fechamento físico é feito pelo staff; registrar fechada não aciona o relé. O estado é estimado."
+            } else {
+                "A abertura e o fechamento são solicitações por WhatsApp; o estado é estimado pelo envio, sem confirmação física."
+            },
+                color = Muted, fontSize = 11.sp)
+            room?.let { DoorAccessLogSection(store, it.deviceId) }
+        }
+    }
+}
+
+@Composable
+private fun DoorAccessLogSection(store: DemoStore, deviceId: String) {
+    if (DemoCentral.currentUserRole !in setOf("admin", "staff")) return
+    val entries = store.doorAccessLogs.filter { it.deviceId == deviceId }
+    HorizontalDivider(color = Color(0xFF36515A))
+    Text("Log de acesso (${entries.size})", color = Ice, fontWeight = FontWeight.SemiBold)
+    if (entries.isEmpty()) {
+        Text("Nenhuma ação de acesso registrada.", color = Muted, fontSize = 12.sp)
+    } else {
+        entries.take(20).forEach { entry ->
+            val action = if (entry.action == "open") "Abrir" else "Fechar"
+            val method = if (entry.method == "electric") "porta elétrica" else "WhatsApp"
+            val role = when (entry.actorRole) {
+                "admin" -> "admin"
+                "professor" -> "professor"
+                "staff" -> "staff"
+                "student" -> "aluno"
+                else -> entry.actorRole
+            }
+            val result = when (entry.status) {
+                "pending" -> "Em andamento"
+                "completed" -> "Concluído"
+                "failed" -> "Falhou"
+                "denied" -> "Negado"
+                else -> entry.status
+            }
+            Text("${dateOf(entry.time)} · ${entry.actorName} ($role) · $action · $method",
+                color = Muted, fontSize = 11.sp)
+            Text("$result: ${entry.detail}",
+                color = if (entry.status == "failed" || entry.status == "denied") Amber else Muted,
+                fontSize = 11.sp)
+        }
+        if (entries.size > 20) Text("Exibindo os 20 registros mais recentes.", color = Muted, fontSize = 11.sp)
+    }
+}
+
+@Composable
+private fun AcScheduleEditor(store: DemoStore) {
+    val roomId = store.selectedDeviceId
+    var days by remember(roomId) { mutableStateOf(setOf(5)) }
+    var start by remember(roomId) { mutableStateOf("16:00") }
+    var end by remember(roomId) { mutableStateOf("18:00") }
+    val dayNames = listOf("Seg", "Ter", "Qua", "Qui", "Sex", "Sáb")
+    val schedules = store.acSchedules.filter { it.deviceId == roomId }
+    PanelCard {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            SectionTitle("Programação semanal do ar")
+            Text("Sala", color = Muted, fontSize = 12.sp)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(store.environments.values.sortedBy { it.name }, key = { it.deviceId }) { room ->
+                    FilterChip(room.deviceId == roomId, {
+                        store.selectEnvironment(room.deviceId)
+                    }, label = { Text(room.name) })
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                dayNames.forEachIndexed { index, label ->
+                    val day = index + 1
+                    FilterChip(day in days, {
+                        days = if (day in days) days - day else days + day
+                    }, label = { Text(label) })
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(start, { start = it }, label = { Text("Ligar") },
+                    singleLine = true, modifier = Modifier.weight(1f))
+                OutlinedTextField(end, { end = it }, label = { Text("Desligar") },
+                    singleLine = true, modifier = Modifier.weight(1f))
+            }
+            Button(onClick = {
+                runCatching {
+                    DemoCentral.saveSchedule(AcSchedule(
+                        System.currentTimeMillis().toString(36), roomId.orEmpty(), days, start, end
+                    ), DemoCentral.currentUserRole)
+                    DemoCentral.scheduleStatus = "Horário semanal salvo"
+                }.onFailure { DemoCentral.scheduleStatus = it.message.orEmpty() }
+            }, enabled = store.liveMode && roomId != null && days.isNotEmpty()) { Text("Adicionar horário") }
+            schedules.forEach { schedule ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("${schedule.days.sorted().joinToString { dayNames[it - 1] }} · ${schedule.start}–${schedule.end}",
+                        modifier = Modifier.weight(1f), color = Muted, fontSize = 12.sp)
+                    TextButton(onClick = { runCatching {
+                        DemoCentral.removeSchedule(schedule.id, DemoCentral.currentUserRole)
+                    }.onFailure { DemoCentral.scheduleStatus = it.message.orEmpty() } }) { Text("Remover") }
+                }
+            }
+            Text(DemoCentral.scheduleStatus.ifBlank {
+                store.scheduleMigrationNotice.ifBlank {
+                    "Recorrente, não é alarme de uma vez; permanece até remover. Executa enquanto APK e central estiverem ativos."
+                }
+            }, color = Muted, fontSize = 12.sp)
         }
     }
 }
@@ -852,31 +1145,58 @@ private fun EnvironmentsScreen(store: DemoStore, modifier: Modifier) {
     LazyColumn(modifier, contentPadding = PaddingValues(18.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item { PageTitle("Ambientes", if (store.liveMode) "Um ESP32 por ambiente · favoritos fixados no início" else "Cinco espaços fictícios · ajuste leituras e faixas") }
-        if (store.liveMode) item { Button(onClick = { editing = null; showEditor = true }) {
+        if (store.liveMode && DemoCentral.currentUserRole == "admin") item { Button(onClick = { editing = null; showEditor = true }) {
             Icon(Icons.Outlined.Add, contentDescription = null); Spacer(Modifier.width(8.dp)); Text("Adicionar ambiente")
         } }
-        if (!store.liveMode) item { DemoReadingEditor(store) }
+        if (!store.liveMode && DemoCentral.currentUserRole == "admin") item { DemoReadingEditor(store) }
         if (store.currentEnvironments.isEmpty()) item { Text("Nenhum ambiente ainda. Cadastre o DEVICE_ID do firmware ou aguarde a primeira leitura.", color = Muted) }
         items(store.currentEnvironments.values.sortedWith(compareByDescending<EnvironmentProfile> { it.favorite }.thenBy { it.name }), key = { it.deviceId }) { profile ->
+            val guard = DemoCentral.webUsers?.users?.firstOrNull { it.id == profile.guardStaffId }
+            val guardPhone = guard?.phone?.takeIf { DemoCentral.currentUserRole == "admin" && it.isNotBlank() }
             PanelCard { Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(environmentIcon(profile.icon), fontSize = 26.sp)
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) { Text(profile.name, fontWeight = FontWeight.Bold); Text(profile.deviceId, color = Muted, fontSize = 12.sp) }
-                    IconButton(onClick = { if (store.liveMode) store.saveEnvironment(profile.copy(favorite = !profile.favorite)) else store.saveDemoEnvironment(profile.copy(favorite = !profile.favorite)) }) {
-                        Icon(Icons.Outlined.Star, contentDescription = if (profile.favorite) "Desafixar do início" else "Fixar no início",
-                            tint = if (profile.favorite) Amber else Muted)
+                    if (DemoCentral.currentUserRole == "admin") {
+                        IconButton(onClick = { if (store.liveMode) store.saveEnvironment(profile.copy(favorite = !profile.favorite)) else store.saveDemoEnvironment(profile.copy(favorite = !profile.favorite)) }) {
+                            Icon(Icons.Outlined.Star, contentDescription = if (profile.favorite) "Desafixar do início" else "Fixar no início",
+                                tint = if (profile.favorite) Amber else Muted)
+                        }
                     }
                 }
                 StatusPill(if (!store.liveMode) "DEMO" else if (store.lastSeen[profile.deviceId]?.let { store.now - it in 0..15_000L } == true) "ONLINE" else "SEM SINAL",
                     if (!store.liveMode || store.lastSeen[profile.deviceId]?.let { store.now - it in 0..15_000L } == true) Ice else Red)
                 Text("${profile.temperatureMin.toInt()}–${profile.temperatureMax.toInt()} °C  ·  ${profile.humidityMin.toInt()}–${profile.humidityMax.toInt()}%  ·  ${profile.voltageMin.toInt()}–${profile.voltageMax.toInt()} V", color = Muted, fontSize = 12.sp)
-                Row { TextButton(onClick = { store.selectEnvironment(profile.deviceId) }) { Text("Ver no início") }
-                    TextButton(onClick = { editing = profile; showEditor = true }) { Text("Editar limites") } }
+                if (DemoCentral.currentUserRole != "student") {
+                    Text("${if (profile.doorType == "electric") "Porta elétrica" else "Porta não elétrica"} · responsável " +
+                        (guard?.name ?: "não atribuído") +
+                        (guardPhone?.let { " · WhatsApp $it" } ?: "") +
+                        " · último estado ${if (profile.doorState == "open") "aberta" else "fechada"}",
+                        color = Muted, fontSize = 12.sp)
+                }
+                Row {
+                    TextButton(onClick = { store.selectEnvironment(profile.deviceId) }) { Text("Ver no início") }
+                    if (DemoCentral.currentUserRole == "admin") {
+                        TextButton(onClick = { editing = profile; showEditor = true }) { Text("Editar") }
+                        if (store.liveMode && profile.isTestPoint) {
+                            Text("Ponto de testes protegido", color = Amber, fontSize = 11.sp)
+                        } else if (store.liveMode) {
+                            TextButton(onClick = { store.removeEnvironment(profile.deviceId) }) {
+                                Text("Remover", color = Red)
+                            }
+                        }
+                    }
+                }
+                if (DemoCentral.currentUserRole == "admin") DoorAccessLogSection(store, profile.deviceId)
             } }
         }
     }
-    if (showEditor) EnvironmentEditor(editing, { showEditor = false }) { profile ->
+    if (showEditor) EnvironmentEditor(editing,
+        DemoCentral.webUsers?.users?.filter {
+            it.role == "staff" && it.active && it.phone.isNotBlank()
+        }.orEmpty(),
+        { showEditor = false }) { profile ->
         if (store.liveMode) store.saveEnvironment(profile) else store.saveDemoEnvironment(profile)
         store.selectEnvironment(profile.deviceId); showEditor = false
     }
@@ -919,6 +1239,8 @@ private fun SettingsScreen(store: DemoStore, modifier: Modifier) {
     var webUserMessage by remember { mutableStateOf("") }
     var newWebLogin by remember { mutableStateOf("") }
     var newWebPassword by remember { mutableStateOf("") }
+    var newWebPhone by remember { mutableStateOf("") }
+    var newWebRole by remember { mutableStateOf("student") }
     var demoConfirmation by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { DemoCentral.refreshUrls() }
     LazyColumn(modifier, contentPadding = PaddingValues(18.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -938,39 +1260,59 @@ private fun SettingsScreen(store: DemoStore, modifier: Modifier) {
             SectionTitle("Usuários de acesso web")
             Text("Usuários e sessões são gerenciados somente neste APK. Use HTTPS na porta 8792.", color = Muted, fontSize = 12.sp)
             Text("Certificado SHA-256: ${WebTls.fingerprint}", color = Muted, fontSize = 11.sp)
-            DemoCentral.webUsers?.initialPassword?.let { initial ->
-                SelectionContainer { Text("Primeiro acesso: admin / $initial", color = Amber) }
-                Text("Anote a senha agora ou redefina abaixo. Ela não é guardada em texto.", color = Muted, fontSize = 12.sp)
-            }
+            Text("Protótipo local em JSON. A conta admin/admin é fixa; não usar em produção.",
+                color = Amber, fontSize = 12.sp)
             DemoCentral.webUsers?.users?.forEach { access ->
                 var editName by remember(access.id) { mutableStateOf(access.name) }
                 var editLogin by remember(access.id) { mutableStateOf(access.username) }
-                var editPassword by remember(access.id) { mutableStateOf("") }
-                Text("${access.name} · ${access.username} · ${if (access.active) "ativo" else "desativado"}")
-                if (access.legacyUntil != 0L) Text("Migração: use a chave antiga como senha por até 7 dias; redefina aqui.", color = Amber, fontSize = 12.sp)
-                OutlinedTextField(editName, { editName = it }, label = { Text("Nome") }, singleLine = true)
-                OutlinedTextField(editLogin, { editLogin = it }, label = { Text("Login") }, singleLine = true)
-                OutlinedTextField(editPassword, { editPassword = it }, label = { Text("Nova senha (mínimo 12 caracteres)") }, singleLine = true,
-                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
-                TextButton(onClick = { runCatching {
-                    DemoCentral.webUsers?.edit(access.id, editName, editLogin)
-                    if (editPassword.isNotEmpty()) DemoCentral.webUsers?.resetPassword(access.id, editPassword)
-                    editPassword = ""; webUserMessage = "Usuário salvo; sessões revogadas"
-                }.onFailure { webUserMessage = it.message.orEmpty() } }) { Text("Salvar usuário / senha") }
-                Row {
-                    TextButton(onClick = { DemoCentral.webUsers?.revoke(access.id); webUserMessage = "Sessões revogadas" }) { Text("Revogar sessões") }
-                    TextButton(onClick = { runCatching { DemoCentral.webUsers?.setActive(access.id, !access.active) }
-                        .onFailure { webUserMessage = it.message.orEmpty() } }) { Text(if (access.active) "Desativar" else "Ativar") }
+                var editRole by remember(access.id) { mutableStateOf(access.role) }
+                var editPhone by remember(access.id) { mutableStateOf(access.phone) }
+                var editPassword by remember(access.id) { mutableStateOf(access.password) }
+                Text("${access.name} · ${access.username} · ${access.role} · ${if (access.active) "ativo" else "desativado"}")
+                if (access.id != "prototype-admin") {
+                    OutlinedTextField(editName, { editName = it }, label = { Text("Nome") }, singleLine = true)
+                    OutlinedTextField(editLogin, { editLogin = it }, label = { Text("Login") }, singleLine = true)
+                    OutlinedTextField(editPassword, { editPassword = it }, label = { Text("Senha de protótipo") }, singleLine = true,
+                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
+                    OutlinedTextField(editPhone, { editPhone = it }, label = { Text("WhatsApp do staff (+55…)") }, singleLine = true)
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        listOf("student", "professor", "staff").forEach { role ->
+                            FilterChip(editRole == role, { editRole = role }, label = {
+                                Text(when (role) { "student" -> "Aluno"; "professor" -> "Professor"; else -> "Staff" })
+                            })
+                        }
+                    }
+                    TextButton(onClick = { runCatching {
+                        DemoCentral.webUsers?.edit(access.id, editName, editLogin, editRole, editPhone, editPassword)
+                        webUserMessage = "Usuário salvo"
+                    }.onFailure { webUserMessage = it.message.orEmpty() } }) { Text("Salvar usuário") }
+                    Row {
+                        TextButton(onClick = { DemoCentral.webUsers?.revoke(access.id); webUserMessage = "Sessões revogadas" }) { Text("Revogar sessões") }
+                        TextButton(onClick = { runCatching { DemoCentral.webUsers?.setActive(access.id, !access.active) }
+                            .onFailure { webUserMessage = it.message.orEmpty() } }) { Text(if (access.active) "Desativar" else "Ativar") }
+                    }
+                    TextButton(onClick = { runCatching { DemoCentral.webUsers?.delete(access.id) }
+                        .onFailure { webUserMessage = it.message.orEmpty() } }) { Text("Excluir usuário") }
+                } else {
+                    Text("Administrador fixo · admin/admin · não pode ser removido", color = Muted)
                 }
-                TextButton(onClick = { runCatching { DemoCentral.webUsers?.delete(access.id) }
-                    .onFailure { webUserMessage = it.message.orEmpty() } }) { Text("Excluir usuário") }
             }
             OutlinedTextField(newWebUser, { newWebUser = it }, label = { Text("Nome do novo usuário") }, singleLine = true)
             OutlinedTextField(newWebLogin, { newWebLogin = it }, label = { Text("Login do novo usuário") }, singleLine = true)
-            OutlinedTextField(newWebPassword, { newWebPassword = it }, label = { Text("Senha (mínimo 12 caracteres)") }, singleLine = true,
+            OutlinedTextField(newWebPassword, { newWebPassword = it }, label = { Text("Senha") }, singleLine = true,
                 visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
-            TextButton(onClick = { runCatching { DemoCentral.webUsers?.add(newWebUser, newWebLogin, newWebPassword)
-                newWebUser = ""; newWebLogin = ""; newWebPassword = ""; webUserMessage = "Usuário criado" }
+            OutlinedTextField(newWebPhone, { newWebPhone = it }, label = { Text("WhatsApp (obrigatório para staff)") }, singleLine = true)
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                listOf("student", "professor", "staff").forEach { role ->
+                    FilterChip(newWebRole == role, { newWebRole = role }, label = {
+                        Text(when (role) { "student" -> "Aluno"; "professor" -> "Professor"; else -> "Staff" })
+                    })
+                }
+            }
+            TextButton(onClick = { runCatching { DemoCentral.webUsers?.add(
+                newWebUser, newWebLogin, newWebPassword, newWebRole, newWebPhone)
+                newWebUser = ""; newWebLogin = ""; newWebPassword = ""; newWebPhone = ""
+                newWebRole = "student"; webUserMessage = "Usuário criado" }
                 .onFailure { webUserMessage = it.message.orEmpty() } }) { Text("Adicionar usuário") }
             if (webUserMessage.isNotEmpty()) Text(webUserMessage, color = Amber)
         } } }
@@ -1042,7 +1384,7 @@ private fun SettingsScreen(store: DemoStore, modifier: Modifier) {
 }
 
 @Composable
-private fun EnvironmentEditor(profile: EnvironmentProfile?, onDismiss: () -> Unit,
+private fun EnvironmentEditor(profile: EnvironmentProfile?, staffUsers: List<WebUser>, onDismiss: () -> Unit,
                               onSave: (EnvironmentProfile) -> Unit) {
     var id by remember(profile?.deviceId) { mutableStateOf(profile?.deviceId ?: "") }
     var name by remember(profile?.deviceId) { mutableStateOf(profile?.name ?: "") }
@@ -1053,6 +1395,8 @@ private fun EnvironmentEditor(profile: EnvironmentProfile?, onDismiss: () -> Uni
     var humidityMax by remember(profile?.deviceId) { mutableStateOf((profile?.humidityMax ?: 70f).toString()) }
     var voltageMin by remember(profile?.deviceId) { mutableStateOf((profile?.voltageMin ?: 198f).toString()) }
     var voltageMax by remember(profile?.deviceId) { mutableStateOf((profile?.voltageMax ?: 242f).toString()) }
+    var doorType by remember(profile?.deviceId) { mutableStateOf(profile?.doorType ?: "electric") }
+    var guardStaffId by remember(profile?.deviceId) { mutableStateOf(profile?.guardStaffId.orEmpty()) }
     var error by remember(profile?.deviceId) { mutableStateOf<String?>(null) }
     @Composable fun range(label: String, unit: String, minimum: String, onMinimum: (String) -> Unit,
                           maximum: String, onMaximum: (String) -> Unit) {
@@ -1071,6 +1415,20 @@ private fun EnvironmentEditor(profile: EnvironmentProfile?, onDismiss: () -> Uni
                     enabled = profile == null, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(name, { name = it }, label = { Text("Nome do ambiente") },
                     singleLine = true, modifier = Modifier.fillMaxWidth())
+                Text("Tipo de porta", color = Muted, fontSize = 12.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(doorType == "electric", { doorType = "electric" }, label = { Text("Elétrica · relé") })
+                    FilterChip(doorType == "other", { doorType = "other" }, label = { Text("Comum · guarda") })
+                }
+                Text("Porteiro/guardinha responsável", color = Muted, fontSize = 12.sp)
+                if (staffUsers.isEmpty()) Text("Cadastre primeiro um usuário staff ativo com contato WhatsApp.",
+                    color = Amber, fontSize = 12.sp)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(staffUsers, key = { it.id }) { staff ->
+                        FilterChip(guardStaffId == staff.id, { guardStaffId = staff.id },
+                            label = { Text("${staff.name} · ${staff.phone}") })
+                    }
+                }
                 Text("Ícone", color = Muted, fontSize = 12.sp)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(EnvironmentProfile.icons) { choice ->
@@ -1087,24 +1445,22 @@ private fun EnvironmentEditor(profile: EnvironmentProfile?, onDismiss: () -> Uni
         confirmButton = { TextButton(onClick = {
             fun number(value: String) = value.replace(',', '.').toFloatOrNull() ?: Float.NaN
             val result = runCatching {
+                require(staffUsers.any {
+                    it.id == guardStaffId && it.role == "staff" && it.active && it.phone.isNotBlank()
+                }) {
+                    "Selecione um usuário staff ativo com contato WhatsApp"
+                }
                 EnvironmentProfile(id, name.trim(), icon,
                     number(temperatureMin), number(temperatureMax), number(humidityMin),
-                    number(humidityMax), number(voltageMin), number(voltageMax)).validated()
+                    number(humidityMax), number(voltageMin), number(voltageMax),
+                    favorite = profile?.favorite ?: false,
+                    isTestPoint = profile?.isTestPoint ?: (id == EnvironmentProfile.TEST_POINT_ID),
+                    doorType = doorType, guardStaffId = guardStaffId,
+                    doorState = profile?.doorState ?: "closed",
+                    doorStateAt = profile?.doorStateAt ?: 0L).validated()
             }
             result.onSuccess { runCatching { onSave(it) }.onFailure { failure -> error = failure.message } }
                 .onFailure { failure -> error = failure.message }
         }) { Text("Salvar") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } })
-}
-
-@Composable
-private fun LimitSlider(label: String, value: Float, unit: String,
-                        range: ClosedFloatingPointRange<Float>, onChange: (Float) -> Unit) {
-    Column {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(label, color = Muted, fontSize = 13.sp, modifier = Modifier.weight(1f))
-            Text("${value.toInt()} $unit", color = Ice, fontWeight = FontWeight.Bold)
-        }
-        Slider(value = value, onValueChange = onChange, valueRange = range)
-    }
 }

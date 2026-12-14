@@ -9,14 +9,7 @@ assert adb('shell','getprop','ro.kernel.qemu')=='1', 'Only run on a disposable e
 package='br.eng.thsouza.winterhold'
 adb('install','-r','app/build/outputs/apk/debug/app-debug.apk')
 adb('shell','am','force-stop',package)
-password=secrets.token_hex(20);salt=secrets.token_hex(24)
-account={'id':'ci-lifecycle','name':'CI lifecycle','username':'ci-lifecycle','salt':salt,
-         'hash':hashlib.pbkdf2_hmac('sha256',password.encode(),salt.encode(),210000,32).hex(),'active':True,'legacyUntil':0}
-root=ET.Element('map');ET.SubElement(root,'string',name='accounts_v2').text=json.dumps([account])
-xml=Path('app/build/ci-web-access.xml');ET.ElementTree(root).write(xml,encoding='utf-8',xml_declaration=True)
-adb('push',str(xml),'/data/local/tmp/ci-web-access.xml')
-adb('shell','run-as',package,'mkdir','-p','shared_prefs')
-adb('shell','run-as',package,'cp','/data/local/tmp/ci-web-access.xml','shared_prefs/web_access.xml')
+password='admin'
 adb('shell','dumpsys','deviceidle','whitelist','+'+package)
 api_level=int(adb('shell','getprop','ro.build.version.sdk'))
 if api_level>=33:adb('shell','pm','grant',package,'android.permission.POST_NOTIFICATIONS')
@@ -30,7 +23,7 @@ def request(path,body=None):
         return json.load(response),response.headers.get('Set-Cookie')
 def login():
     global cookie
-    _,value=request('login',{'username':'ci-lifecycle','password':password});cookie=value.split(';')[0]
+    _,value=request('login',{'username':'admin','password':password});cookie=value.split(';')[0]
 def wait_for(check,seconds=120):
     deadline=time.monotonic()+seconds;last=None
     while time.monotonic()<deadline:

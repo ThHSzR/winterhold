@@ -1,8 +1,8 @@
 # WhatsApp — Baileys integrado e ponte externa opcional
 
-O APK ARM64 da versão `0.7-integrated-central` inclui Node 24.18.0 e Baileys 7.0.2. O aplicativo prepara os módulos privados, inicia e supervisiona o processo e mostra o QR no APK e na web autenticada. **Termux, PM2 e um servidor separado não são requisitos para esse APK.**
+O APK ARM64 da versão `0.9.0` inclui Node 24.18.0 e Baileys 7.0.2. O aplicativo prepara os módulos privados, inicia e supervisiona o processo e mostra o QR no APK e na web autenticada. **Termux, PM2 e um servidor separado não são requisitos para esse APK.**
 
-O runtime foi verificado no Galaxy A30 e a sessão foi posteriormente observada conectada. O recebimento real continua em validação: foi diagnosticada uma diferença entre o número brasileiro com nono dígito e o identificador canônico retornado pelo WhatsApp, ainda não resolvida pelo envio atual. Veja o [registro de validação](../../docs/ISSUE_2.md).
+A ponte envia para o identificador formado a partir do telefone E.164 configurado. Confira o recebimento no destino durante o comissionamento; a resposta `submitted` confirma somente a submissão à biblioteca.
 
 ## Uso integrado no Android
 

@@ -49,6 +49,35 @@ data class AlertEvent(
     val deviceId: String? = null
 )
 
+data class DoorAccessLogEntry(
+    val id: String = UUID.randomUUID().toString(),
+    val deviceId: String,
+    val roomName: String,
+    val time: Long,
+    val actorId: String,
+    val actorName: String,
+    val actorRole: String,
+    val action: String,
+    val method: String,
+    val status: String,
+    val detail: String
+) {
+    fun validated(): DoorAccessLogEntry {
+        require(id.matches(Regex("[A-Za-z0-9_-]{1,80}")))
+        require(deviceId.matches(EnvironmentProfile.idPattern))
+        require(roomName.trim() == roomName && roomName.length in 1..60)
+        require(time >= 0)
+        require(actorId.matches(Regex("[A-Za-z0-9_-]{1,80}")))
+        require(actorName.trim() == actorName && actorName.length in 1..60)
+        require(actorRole in setOf("admin", "professor", "staff", "student"))
+        require(action in setOf("open", "close"))
+        require(method in setOf("electric", "whatsapp"))
+        require(status in setOf("pending", "completed", "failed", "denied"))
+        require(detail.length <= 240)
+        return this
+    }
+}
+
 data class DemoContact(
     val id: String = UUID.randomUUID().toString(),
     val name: String,
@@ -71,17 +100,26 @@ data class EnvironmentProfile(
     val humidityMax: Float = 70f,
     val voltageMin: Float = 198f,
     val voltageMax: Float = 242f,
-    val favorite: Boolean = false
+    val favorite: Boolean = false,
+    val isTestPoint: Boolean = false,
+    val doorType: String = "electric",
+    val guardStaffId: String = "",
+    val doorState: String = "closed",
+    val doorStateAt: Long = 0L
 ) {
     companion object {
         val icons = listOf("snow", "classroom", "lab", "office", "server")
         val idPattern = Regex("[A-Za-z0-9_-]{1,40}")
+        const val TEST_POINT_ID = "sala-01"
     }
 
     fun validated(): EnvironmentProfile {
         require(deviceId.matches(idPattern)) { "ID do ESP inválido" }
         require(name.trim() == name && name.length in 1..60) { "Nome do ambiente inválido" }
         require(icon in icons) { "Ícone inválido" }
+        require(doorType in setOf("electric", "other")) { "Tipo de porta inválido" }
+        require(doorType == "electric" || guardStaffId.isNotBlank()) { "Atribua um staff à porta não elétrica" }
+        require(doorState in setOf("open", "closed") && doorStateAt >= 0) { "Estado da porta inválido" }
         require(temperatureMin.isFinite() && temperatureMax.isFinite() && temperatureMin in -40f..85f &&
             temperatureMax in -40f..85f && temperatureMin < temperatureMax) { "Faixa de temperatura inválida" }
         require(humidityMin.isFinite() && humidityMax.isFinite() && humidityMin in 0f..100f &&
@@ -98,6 +136,46 @@ data class EnvironmentProfile(
     }
 }
 
+data class AcSchedule(
+    val id: String,
+    val deviceId: String,
+    val days: Set<Int>,
+    val start: String,
+    val end: String,
+    val enabled: Boolean = true
+) {
+    fun validated(): AcSchedule {
+        require(id.matches(Regex("[A-Za-z0-9_-]{1,40}")))
+        require(deviceId.matches(EnvironmentProfile.idPattern))
+        require(days.isNotEmpty() && days.all { it in 1..6 }) {
+            "Selecione ao menos um dia de segunda a sábado; domingo não é permitido"
+        }
+        val startMinute = minute(start)
+        val endMinute = minute(end)
+        require(startMinute != null && endMinute != null && startMinute < endMinute) {
+            "Horário de término deve ser posterior ao início no mesmo dia"
+        }
+        return this
+    }
+
+    fun conflictsWith(other: AcSchedule): Boolean {
+        if (deviceId != other.deviceId || days.intersect(other.days).isEmpty()) return false
+        val startMinute = requireNotNull(minute(start))
+        val endMinute = requireNotNull(minute(end))
+        val otherStartMinute = requireNotNull(minute(other.start))
+        val otherEndMinute = requireNotNull(minute(other.end))
+        return startMinute < otherEndMinute && otherStartMinute < endMinute
+    }
+
+    private fun minute(value: String): Int? {
+        val parts = value.split(':')
+        if (parts.size != 2) return null
+        val hour = parts[0].toIntOrNull() ?: return null
+        val minute = parts[1].toIntOrNull() ?: return null
+        return (hour * 60 + minute).takeIf { hour in 0..23 && minute in 0..59 }
+    }
+}
+
 /** Shared central state; demo and ESP readings are kept separate. Mutate on the main thread. */
 class DemoStore {
     private var tick = 0
@@ -106,6 +184,9 @@ class DemoStore {
     val lastSeen = mutableStateMapOf<String, Long>()
     val environments = mutableStateMapOf<String, EnvironmentProfile>()
     val demoEnvironments = mutableStateMapOf<String, EnvironmentProfile>()
+    val acSchedules = mutableStateListOf<AcSchedule>()
+    val doorAccessLogs = mutableStateListOf<DoorAccessLogEntry>()
+    var scheduleMigrationNotice by mutableStateOf("")
     var selectedDemoId by mutableStateOf("demo_sala01")
     companion object {
         val demoPresets = listOf(
@@ -228,14 +309,88 @@ class DemoStore {
     fun saveEnvironment(profile: EnvironmentProfile) {
         profile.validated()
         require(profile.deviceId in environments || environments.size < 32) { "Limite de ambientes atingido" }
-        environments[profile.deviceId] = profile
+        environments[profile.deviceId] = profile.copy(
+            isTestPoint = profile.isTestPoint || profile.deviceId == EnvironmentProfile.TEST_POINT_ID
+        )
         if (selectedDeviceId == null) selectedDeviceId = profile.deviceId
+    }
+
+    fun removeEnvironment(id: String) {
+        require(liveMode) { "Remoção disponível somente em modo real" }
+        val profile = environments[id] ?: throw IllegalArgumentException("Ambiente desconhecido")
+        require(!profile.isTestPoint) { "O ponto de testes não pode ser removido" }
+        environments.remove(id)
+        acSchedules.removeAll { it.deviceId == id }
+        liveReadings.removeAll { it.deviceId == id }
+        readings.removeAll { it.deviceId == id }
+        lastSeen.remove(id)
+        if (selectedDeviceId == id) selectedDeviceId = environments.keys.firstOrNull()
+    }
+
+    fun saveSchedule(schedule: AcSchedule) {
+        schedule.validated()
+        require(liveMode && schedule.deviceId in environments) { "Selecione uma sala real" }
+        val index = acSchedules.indexOfFirst { it.id == schedule.id }
+        val conflict = acSchedules.firstOrNull {
+            it.id != schedule.id && it.enabled && schedule.enabled && schedule.conflictsWith(it)
+        }
+        require(conflict == null) {
+            "Conflito com horário existente ${conflict?.start}–${conflict?.end} na mesma sala"
+        }
+        if (index >= 0) acSchedules[index] = schedule else {
+            require(acSchedules.size < 100) { "Limite de horários atingido" }
+            acSchedules += schedule
+        }
+    }
+
+    fun activeSchedulesAt(weekday: Int, minute: Int): List<AcSchedule> =
+        acSchedules.filter { schedule ->
+            if (!schedule.enabled || weekday !in schedule.days) return@filter false
+            val start = schedule.start.substringBefore(':').toInt() * 60 +
+                schedule.start.substringAfter(':').toInt()
+            val end = schedule.end.substringBefore(':').toInt() * 60 +
+                schedule.end.substringAfter(':').toInt()
+            minute in start until end
+        }
+
+    fun removeSchedule(id: String) {
+        require(acSchedules.removeAll { it.id == id }) { "Horário desconhecido" }
+    }
+
+    fun addDoorAccessLog(entry: DoorAccessLogEntry) {
+        entry.validated()
+        require(doorAccessLogs.none { it.id == entry.id }) { "Registro de acesso duplicado" }
+        doorAccessLogs.add(0, entry)
+        while (doorAccessLogs.size > 500) doorAccessLogs.removeAt(doorAccessLogs.lastIndex)
+    }
+
+    fun updateDoorAccessLog(id: String, status: String, detail: String) {
+        val index = doorAccessLogs.indexOfFirst { it.id == id }
+        require(index >= 0) { "Registro de acesso desconhecido" }
+        doorAccessLogs[index] = doorAccessLogs[index].copy(status = status, detail = detail).validated()
+    }
+
+    private fun migrateLegacySchedules(schedules: List<AcSchedule>): List<AcSchedule> {
+        val migrated = mutableListOf<AcSchedule>()
+        schedules.forEach { schedule ->
+            val weekdays = schedule.days - 7
+            if (weekdays.isEmpty()) return@forEach
+            val candidate = schedule.copy(days = weekdays).validated()
+            val conflictingDays = migrated.asSequence()
+                .filter { it.enabled && candidate.enabled && candidate.conflictsWith(it) }
+                .flatMap { (it.days intersect candidate.days).asSequence() }
+                .toSet()
+            val retainedDays = candidate.days - conflictingDays
+            if (retainedDays.isNotEmpty()) migrated += candidate.copy(days = retainedDays)
+        }
+        return migrated
     }
 
     private fun defaultEnvironment(id: String) = EnvironmentProfile(id, id,
         temperatureMax = temperatureLimit, humidityMax = humidityLimit,
         voltageMin = nominalVoltage * (1 - voltageTolerance / 100),
-        voltageMax = nominalVoltage * (1 + voltageTolerance / 100))
+        voltageMax = nominalVoltage * (1 + voltageTolerance / 100),
+        isTestPoint = id == EnvironmentProfile.TEST_POINT_ID)
 
     fun heartbeat(at: Long = System.currentTimeMillis()) {
         now = at
@@ -356,7 +511,7 @@ class DemoStore {
         }
 
     internal fun savedJson(): String = JSONObject()
-        .put("version", 5).put("tick", tick)
+        .put("version", 9).put("tick", tick)
         .put("activeViolations", JSONArray(activeViolations.sorted()))
         .put("readings", JSONArray(readings.map { JSONObject()
             .put("time", it.time).put("temperature", it.temperature)
@@ -370,13 +525,24 @@ class DemoStore {
             .put("temperatureMin", profile.temperatureMin).put("temperatureMax", profile.temperatureMax)
             .put("humidityMin", profile.humidityMin).put("humidityMax", profile.humidityMax)
             .put("voltageMin", profile.voltageMin).put("voltageMax", profile.voltageMax)
-            .put("favorite", profile.favorite) }))
+            .put("favorite", profile.favorite).put("isTestPoint", profile.isTestPoint || profile.deviceId == EnvironmentProfile.TEST_POINT_ID)
+            .put("doorType", profile.doorType).put("guardStaffId", profile.guardStaffId)
+            .put("doorState", profile.doorState).put("doorStateAt", profile.doorStateAt) }))
         .put("demoEnvironments", JSONArray(demoEnvironments.values.sortedBy { it.deviceId }.map { profile -> JSONObject()
             .put("deviceId", profile.deviceId).put("name", profile.name).put("icon", profile.icon)
             .put("temperatureMin", profile.temperatureMin).put("temperatureMax", profile.temperatureMax)
             .put("humidityMin", profile.humidityMin).put("humidityMax", profile.humidityMax)
             .put("voltageMin", profile.voltageMin).put("voltageMax", profile.voltageMax)
             .put("favorite", profile.favorite) }))
+        .put("acSchedules", JSONArray(acSchedules.map { schedule -> JSONObject()
+            .put("id", schedule.id).put("deviceId", schedule.deviceId)
+            .put("days", JSONArray(schedule.days.sorted())).put("start", schedule.start)
+            .put("end", schedule.end).put("enabled", schedule.enabled) }))
+        .put("doorAccessLogs", JSONArray(doorAccessLogs.map { entry -> JSONObject()
+            .put("id", entry.id).put("deviceId", entry.deviceId).put("roomName", entry.roomName)
+            .put("time", entry.time).put("actorId", entry.actorId).put("actorName", entry.actorName)
+            .put("actorRole", entry.actorRole).put("action", entry.action).put("method", entry.method)
+            .put("status", entry.status).put("detail", entry.detail) }))
         .put("liveMode", liveMode).put("selectedDeviceId", selectedDeviceId).put("selectedDemoId", selectedDemoId)
         .put("events", JSONArray(events.take(500).map { JSONObject()
             .put("id", it.id).put("time", it.time).put("metric", it.metric?.name ?: JSONObject.NULL)
@@ -398,7 +564,7 @@ class DemoStore {
     internal fun restoreJson(json: String) {
         val root = JSONObject(json)
         val version = root.getInt("version")
-        require(version in 1..5) { "Versão de estado desconhecida" }
+        require(version in 1..9) { "Versão de estado desconhecida" }
         val savedTick = root.getInt("tick").also { require(it >= 0) }
         fun optionalFloat(json: JSONObject, key: String): Float? = if (json.isNull(key)) null else
             json.getDouble(key).toFloat().also { require(it.isFinite()) }
@@ -443,10 +609,14 @@ class DemoStore {
                 item.getDouble("temperatureMin").toFloat(), item.getDouble("temperatureMax").toFloat(),
                 item.getDouble("humidityMin").toFloat(), item.getDouble("humidityMax").toFloat(),
                 item.getDouble("voltageMin").toFloat(), item.getDouble("voltageMax").toFloat(),
-                item.optBoolean("favorite", false)).validated()
+                item.optBoolean("favorite", false),
+                item.optBoolean("isTestPoint", item.getString("deviceId") == EnvironmentProfile.TEST_POINT_ID),
+                item.optString("doorType", "electric"), item.optString("guardStaffId"),
+                item.optString("doorState", "closed"), item.optLong("doorStateAt", 0L)).validated()
         } else savedSeen.keys.map { id -> EnvironmentProfile(id, id, temperatureMax = temperature,
             humidityMax = humidity, voltageMin = nominal * (1 - tolerance / 100),
-            voltageMax = nominal * (1 + tolerance / 100)).validated() }
+            voltageMax = nominal * (1 + tolerance / 100),
+            isTestPoint = id == EnvironmentProfile.TEST_POINT_ID).validated() }
         val savedDemoProfiles = if (version >= 5) root.getJSONArray("demoEnvironments").objects().map { item ->
             EnvironmentProfile(item.getString("deviceId"), item.getString("name"), item.getString("icon"),
                 item.getDouble("temperatureMin").toFloat(), item.getDouble("temperatureMax").toFloat(),
@@ -455,6 +625,31 @@ class DemoStore {
                 item.optBoolean("favorite", false)).validated()
         }.also { require(it.map { profile -> profile.deviceId }.toSet() == demoPresets.map { it.deviceId }.toSet()) }
             else demoPresets
+        val parsedSchedules = if (version >= 6) root.getJSONArray("acSchedules").objects().map { item ->
+            AcSchedule(item.getString("id"), item.getString("deviceId"),
+                item.getJSONArray("days").let { days -> (0 until days.length()).map { days.getInt(it) }.toSet() },
+                item.getString("start"), item.getString("end"), item.optBoolean("enabled", true))
+        } else emptyList()
+        val savedSchedules = (if (version < 8) migrateLegacySchedules(parsedSchedules) else parsedSchedules)
+            .map(AcSchedule::validated)
+            .also { schedules ->
+                require(schedules.size <= 100)
+                schedules.forEachIndexed { index, schedule ->
+                    require(schedules.drop(index + 1).none {
+                        schedule.enabled && it.enabled && schedule.conflictsWith(it)
+                    }) { "Horários persistidos em conflito" }
+                }
+            }
+        val savedDoorAccessLogs = if (version >= 9) root.getJSONArray("doorAccessLogs").objects().map { item ->
+            DoorAccessLogEntry(
+                item.getString("id"), item.getString("deviceId"), item.getString("roomName"),
+                item.getLong("time"), item.getString("actorId"), item.getString("actorName"),
+                item.getString("actorRole"), item.getString("action"), item.getString("method"),
+                item.getString("status"), item.getString("detail")
+            ).validated()
+        }.also { logs ->
+            require(logs.size <= 500 && logs.map { it.id }.distinct().size == logs.size)
+        } else emptyList()
         val savedDemoId = root.optString("selectedDemoId", "demo_sala01").takeIf { it in demoPresets.map { preset -> preset.deviceId } }
             ?: "demo_sala01"
         val savedViolations = if (root.has("activeViolations")) root.getJSONArray("activeViolations").strings().also { entries ->
@@ -469,6 +664,7 @@ class DemoStore {
         require(savedProfiles.size <= 32 && savedProfiles.map { it.deviceId }.distinct().size == savedProfiles.size)
         require(savedSeen.keys.all { id -> savedProfiles.any { it.deviceId == id } })
         require(selected == null || savedProfiles.any { it.deviceId == selected })
+        require(savedSchedules.all { it.deviceId in savedProfiles.map(EnvironmentProfile::deviceId) })
         val channels = root.getJSONArray("enabledChannels").strings().map(Channel::valueOf)
         readings.clear(); readings.addAll(savedReadings)
         demoEnvironments.clear(); savedDemoProfiles.forEach { demoEnvironments[it.deviceId] = it }
@@ -476,6 +672,11 @@ class DemoStore {
         liveReadings.clear(); liveReadings.addAll(savedLive)
         lastSeen.clear(); lastSeen.putAll(savedSeen)
         environments.clear(); savedProfiles.forEach { environments[it.deviceId] = it }
+        acSchedules.clear(); acSchedules.addAll(savedSchedules)
+        doorAccessLogs.clear(); doorAccessLogs.addAll(savedDoorAccessLogs)
+        scheduleMigrationNotice = if (version < 8 && parsedSchedules != savedSchedules) {
+            "Horários antigos foram ajustados para remover domingos e conflitos; revise a programação."
+        } else ""
         liveMode = true
         selectedDeviceId = selected
         activeViolations.clear(); disconnected.clear()
