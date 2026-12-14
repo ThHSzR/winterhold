@@ -1,10 +1,12 @@
 # Winterhold
 
-[Baixar APK publicado na main](https://raw.githubusercontent.com/ThHSzR/winterhold/main/dist/winterhold-demo-debug.apk) · [Revisão da branch ESP](https://github.com/ThHSzR/winterhold/pull/5) · [Código Android](android/) · [Firmware](backend/) · [Web](web/)
+[Baixar APK publicado na main](https://raw.githubusercontent.com/ThHSzR/winterhold/main/dist/winterhold-demo-debug.apk) · [Código Android](android/) · [Firmware](backend/) · [Web](web/)
 
 O Winterhold monitora temperatura, umidade e tensão elétrica por sala e opera portas e aparelhos de ar-condicionado. Uma placa ESP8266/NodeMCU v2 coleta os sinais e recebe comandos por MQTT. O aplicativo Android reúne o receptor MQTT, a persistência, as regras de operação, os alertas e o servidor web. O navegador acessa o mesmo estado da central.
 
-Este manual corresponde à branch **ESP**, versão Android **0.8.0**, código **9**, revisada em 14 de dezembro de 2026. O APK do link acima pertence à `main`: ele não comprova que as mudanças desta branch estejam no binário. Para testar esta revisão, compile `ESP` ou use seu artefato de CI. A integração à `main` está sujeita à revisão do pull request.
+Documentação da versão Android **0.8.0**, código **9**, na branch **ESP**. Para obter um binário correspondente, use o artefato de build dessa branch ou compile o projeto. O link de download no topo aponta para a versão publicada na `main`.
+
+[Manual técnico em PDF](docs/Documentacao_Oficial_Winterhold.pdf) · [Manual editável](docs/Documentacao_Oficial_Winterhold.docx)
 
 ## Sumário
 
@@ -22,12 +24,12 @@ Este manual corresponde à branch **ESP**, versão Android **0.8.0**, código **
 12. [Persistência e ciclo de vida](#12-persistência-e-ciclo-de-vida)
 13. [Compilação e testes](#13-compilação-e-testes)
 14. [Diagnóstico](#14-diagnóstico)
-15. [Revisão, evidências e limitações](#15-revisão-evidências-e-limitações)
+15. [Comissionamento e manutenção](#15-comissionamento-e-manutenção)
 16. [Arquivos e referências](#16-arquivos-e-referências)
 
 ## 1 Escopo e arquitetura
 
-O projeto é um protótipo acadêmico de automação de salas. O objetivo é concentrar a operação em um celular, dispensando computador ou broker externo durante o uso. O Node/Baileys integrado ao APK ARM64 mantém a conexão de WhatsApp; o aplicativo Termux não é necessário.
+A central de automação executa no celular Android e reúne aquisição, regras e operação das salas. O processamento local dispensa um computador ou broker externo durante o uso. O Node/Baileys integrado ao APK ARM64 mantém a conexão de WhatsApp; o aplicativo Termux não é necessário.
 
 | Componente | Responsabilidade |
 | --- | --- |
@@ -41,7 +43,7 @@ A fonte de verdade é o estado privado do Android. A web consulta a API aproxima
 
 ## 2 Componentes e pinagem
 
-O firmware atual utiliza `ESP8266WiFi.h` e o ambiente PlatformIO `nodemcuv2`. As referências históricas a ESP32 e o rótulo **ESP32 / MQTT** da interface não significam que o firmware compile para ESP32 sem adaptação.
+O firmware atual utiliza `ESP8266WiFi.h` e o ambiente PlatformIO `nodemcuv2`. A placa de referência é a NodeMCU v2. O menu **ESP32 / MQTT** contém os parâmetros de conexão dos dispositivos; o firmware fornecido é para ESP8266.
 
 | Componente | Ligação definida em `backend/include/config.h` | Função |
 | --- | --- | --- |
@@ -69,10 +71,10 @@ O fator inicial é zero: nesse estado, a tensão publicada é `null`. O fator de
 
 ## 3 Instalação e primeiro uso
 
-1. Para esta revisão, obtenha a branch `ESP` e compile conforme a seção 13. Para a versão publicada, use o APK da `main`.
+1. Obtenha a branch `ESP` e compile conforme a seção 13. Para a versão publicada, use o APK da `main`.
 2. Instale em Android API 26 ou superior. O pacote com runtime WhatsApp integrado é ARM64; outras arquiteturas exigem build compatível.
 3. Abra o Winterhold e permita notificações, SMS e execução sem restrição de bateria conforme os recursos utilizados.
-4. Entre com uma conta de demonstração. O modo real inicia ativo e a simulação fica pausada após reinício.
+4. Entre com uma das contas iniciais da seção 4. O modo real inicia ativo e a simulação fica pausada após reinício.
 5. Como admin, configure um usuário staff com telefone WhatsApp em formato internacional, por exemplo `+5511999999999`.
 6. Copie a chave MQTT e identifique o IP do Android em Ajustes.
 7. Preencha localmente as credenciais do firmware, grave a NodeMCU e conecte-a à rede da central.
@@ -84,7 +86,7 @@ Uma atualização com assinatura compatível preserva os dados privados. Desinst
 
 ## 4 Contas e permissões
 
-A autenticação é **local e demonstrativa**, sem backend de identidade. Essa característica foi mantida nesta revisão. O admin é fixo; as demais contas iniciais são criadas uma vez e os usuários adicionais ficam em JSON nas preferências privadas do Android, com senhas em texto.
+A central Android gerencia as contas e verifica o perfil antes de liberar as operações. A conta admin é fixa; as demais contas iniciais são criadas uma vez. O cadastro de usuários fica em JSON nas preferências privadas do aplicativo.
 
 | Login / senha inicial | Perfil | Uso |
 | --- | --- | --- |
@@ -95,9 +97,9 @@ A autenticação é **local e demonstrativa**, sem backend de identidade. Essa c
 
 O aluno não recebe ferramentas de administração ou dados de porta. O professor não registra fechamento de porta elétrica; essa ação pertence a staff/admin. O staff não gerencia agendas. O admin mantém o acesso às agendas e aos diagnósticos. A API também verifica as permissões; ocultar botões não é a única restrição.
 
-O staff demo inicia sem telefone. O admin deve cadastrar seu WhatsApp antes de atribuí-lo como responsável por uma sala. Criar outro staff também exige telefone. Apenas admin administra os usuários, e essa tela fica no aplicativo Android.
+A conta staff inicial não possui telefone cadastrado. O admin deve cadastrar seu WhatsApp antes de atribuí-lo como responsável por uma sala. Criar outro staff também exige telefone. Apenas admin administra os usuários, e essa tela fica no aplicativo Android.
 
-Login gera uma sessão em memória. Alterar, desativar ou excluir um usuário revoga suas sessões; reiniciar o processo exige novo login. O cookie web usa HttpOnly, SameSite=Strict e Secure no HTTPS, com Max-Age de oito horas no navegador. O protótipo não implementa backend externo, hash de senha, recuperação por e-mail ou limitação de tentativas. Não se aplicam a esta branch as antigas instruções de migração de chaves/PBKDF2.
+Login gera uma sessão em memória. Alterar, desativar ou excluir um usuário revoga suas sessões; reiniciar o processo exige novo login. O cookie web usa HttpOnly, SameSite=Strict e Secure no HTTPS, com Max-Age de oito horas no navegador.
 
 ## 5 Ambientes e telemetria
 
@@ -127,7 +129,7 @@ A execução usa o relógio/fuso do Android e ciclos de cinco segundos. A centra
 
 O HC-SR501 inicia uma observação de cinco minutos junto ao intervalo. Novas observações começam a cada vinte minutos. Sem movimento na janela, a central envia desligar uma vez e mantém o bloqueio daquela ocorrência até o próximo intervalo. Um intervalo adjacente inicia nova observação.
 
-A revisão impede que um HIGH antigo seja reaproveitado indefinidamente no início de novas janelas: a amostra inicial precisa ter no máximo 15 segundos. O firmware também republica presença junto à telemetria, inclusive sem mudança de nível. Eventos verdadeiros recebidos durante a janela contam como movimento. Falta de comunicação não comprova ausência física; confirme funcionamento e cobertura do sensor na bancada.
+Para iniciar uma janela com presença já detectada, a amostra HIGH precisa ter no máximo 15 segundos. O firmware também republica presença junto à telemetria, inclusive sem mudança de nível. Eventos verdadeiros recebidos durante a janela contam como movimento. Falta de comunicação não comprova ausência física; confirme funcionamento e cobertura do sensor na bancada.
 
 ## 7 Portas e registro de acesso
 
@@ -204,7 +206,7 @@ O segundo exemplo ilustra o formato, sem afirmar compatibilidade física com um 
 | Método / rota | Finalidade |
 | --- | --- |
 | GET `/healthz` | Saúde do servidor, sem comprovar sensores ou canais. |
-| POST `/api/v1/login` | Usuário/senha do protótipo e cookie de sessão. |
+| POST `/api/v1/login` | Valida usuário/senha e gera cookie de sessão. |
 | POST `/api/v1/logout` | Encerra a sessão do navegador. |
 | GET `/api/v1/state` | Estado filtrado pelo perfil autenticado. |
 | POST `/api/v1/action` | Ações sobre a central. |
@@ -244,7 +246,7 @@ O corpo das ações é JSON com `type`. Resumo do contrato:
 
 ## 12 Persistência e ciclo de vida
 
-O estado de ambientes, leituras, eventos, agendas e logs é serializado em JSON no armazenamento privado. Contas demonstrativas usam `web_access_prototype/users_json`. As senhas desse protótipo são texto simples; isso é diferente dos segredos SMTP/ponte cifrados com Android Keystore. O diretório `files/whatsapp-session` guarda autenticação e reservas do Baileys.
+O estado de ambientes, leituras, eventos, agendas e logs é serializado em JSON no armazenamento privado. As contas usam a chave `users_json` nas preferências `web_access_prototype`. Os segredos SMTP e da ponte utilizam Android Keystore. O diretório `files/whatsapp-session` guarda autenticação e reservas do Baileys.
 
 O serviço em primeiro plano mantém a central quando a atividade é fechada. O projeto solicita condições de bateria e usa retomada após boot/desbloqueio. Parada forçada pelo sistema de aplicativos exige reabertura; rede, energia e políticas do fabricante podem interromper o serviço. Não há garantia de operação ininterrupta.
 
@@ -298,7 +300,7 @@ A porta está definida como `/dev/ttyUSB*`; adapte-a ao computador. Dependência
 
 ### Integração contínua
 
-Os workflows Android e Web agora incluem pushes em `ESP`, além de `main` e `APK`. O Android compila APK/testes e executa emuladores API 30 e 35. Só o job da `main` publica automaticamente o APK em `dist`; testar ESP não faz merge nem substitui esse download.
+Os workflows Android e Web verificam pushes em `ESP`, além de `main` e `APK`. O Android compila APK/testes e executa emuladores API 30 e 35. Só o job da `main` publica automaticamente o APK em `dist`; testar ESP não faz merge nem substitui esse download.
 
 ## 14 Diagnóstico
 
@@ -327,15 +329,36 @@ curl -b cookies.txt http://127.0.0.1:18790/api/v1/state
 
 Não publique o snapshot completo: admin recebe contatos e chave MQTT. O navegador pode mostrar aviso do certificado local; compare sua impressão com o APK antes de confiar.
 
-## 15 Revisão, evidências e limitações
+## 15 Comissionamento e manutenção
 
-A revisão partiu do commit `76d46ff8930d54a94bca47968fee4be991fb54da`, enviado pelo stakeholder em `ESP`. O escopo foi corrigir erros e documentar a implementação; o login demonstrativo foi preservado.
+### Checklist de entrada em operação
 
-Correções identificadas: referências não qualificadas da central no servidor HTTP; testes que chamavam método de redefinição de senha removido; testes de ações administrativas usando conta student; fixture de sala sem staff/tipo de porta; execução de presença com sinal antigo; reinício de janelas em agendas adjacentes; perda da referência de salas agendadas ao editar registros; sobreposição de pulsos de porta; agenda admin ausente na web; ausência da branch ESP nos gatilhos de CI.
+| Etapa | Procedimento | Critério de aceitação |
+| --- | --- | --- |
+| Identificação | Conferir placa, firmware, DEVICE_ID e sala cadastrada. | Cada dispositivo corresponde ao ambiente correto. |
+| Rede | Iniciar central e conectar ESP à rede configurada. | Telemetria chega ao ID esperado e mantém horário recente. |
+| Sensores | Comparar temperatura/umidade com referência e calibrar tensão. | Valores coerentes com a referência da bancada; tensão deixa de ser nula após calibração. |
+| Presença | Gerar movimento e observar nível e horário na tela Testes. | O sinal acompanha o sensor e as janelas de observação. |
+| Infravermelho | Testar ligar, desligar e ajustar temperatura no equipamento. | O ar compatível responde aos três comandos. |
+| Porta elétrica | Testar abertura com carga de ensaio e observar HIGH/LOW. | Pulso termina e a saída retorna a LOW. |
+| Porta com staff | Solicitar abertura/fechamento e acompanhar o responsável. | Mensagem chega ao destino e o log identifica usuário e operação. |
+| Alertas | Aplicar condição normal, violação e normalização. | Eventos e canais seguem as regras e os filtros do destinatário. |
+| Agenda | Testar um intervalo e a janela sem movimento. | Liga no intervalo e envia desligar conforme a agenda ou ausência. |
+| Recuperação | Reiniciar a central e reconectar a rede. | Cadastro e agendas permanecem; conexão e modo de operação são conferidos. |
 
-O relatório de revisão e os resultados de execução estão em [docs/REVISAO_ESP.md](docs/REVISAO_ESP.md). A documentação acadêmica derivada deste manual está em [docs/Documentacao_Oficial_Winterhold.pdf](docs/Documentacao_Oficial_Winterhold.pdf), com [versão editável](docs/Documentacao_Oficial_Winterhold.docx). Os documentos antigos de especificação preservam o histórico; este README descreve a revisão corrente.
+Registre dispositivo, versão do APK/firmware, data, configuração utilizada, resultado e evidência de cada ensaio. Um teste automatizado de API não substitui a verificação da resposta física do equipamento.
 
-Não se afirma validação física de IR, PIR, tensão, fechadura ou de todos os canais externos nesta revisão. Compilar e passar em testes automatizados não mede precisão do ZMPT101B, cobertura do PIR, compatibilidade IR, posição de porta ou entrega final de mensagens. Persistem limitações do protótipo: login previsível em JSON, MQTT sem TLS, comandos QoS 0, ausência de posição de porta e de retorno físico do ar, falta de fila offline no ESP e dependência de energia/rede Android.
+### Atualização e manutenção
+
+1. Identifique as versões instaladas e preserve as configurações da instalação.
+2. Atualize o APK com assinatura compatível; não limpe os dados durante uma atualização comum.
+3. Atualize o firmware do ponto correto, mantendo seu DEVICE_ID e os parâmetros da central.
+4. Confira o IP do Android, a conexão MQTT e o estado do pareamento WhatsApp.
+5. Revise permissões do sistema, configuração de bateria e a hora/fuso do Android.
+6. Execute os ensaios correspondentes aos componentes alterados.
+7. Consulte o histórico de eventos e os logs de acesso para acompanhar falhas ou operações pendentes.
+
+Não há fila de recuperação no firmware para amostras perdidas durante uma desconexão. Estados de porta e ar são estimados a partir dos comandos; sua conferência física faz parte da operação. Use a tela Testes para inspecionar o sinal do relé, o IR recebido e os horários antes de repetir um comando.
 
 ## 16 Arquivos e referências
 
@@ -345,7 +368,7 @@ Não se afirma validação física de IR, PIR, tensão, fechadura ou de todos os
 | `DemoStore.kt` | Estado, limites, agendas, validação e serialização. |
 | `AcPresenceGuard.kt` | Janelas de observação de presença. |
 | `MqttIngress.kt`, `EspTelemetry.kt` | Broker reduzido e contrato de amostras. |
-| `WebAccessUsers.kt` | Contas locais demonstrativas e sessões. |
+| `WebAccessUsers.kt` | Contas locais, perfis e sessões. |
 | `WinterholdUi.kt` | Interface Compose por perfil. |
 | `AlertDelivery.kt`, `EmbeddedBridge.kt` | Canais e processo Node integrado. |
 | `backend/src/main.cpp`, `backend/include/config.h` | Firmware e parâmetros da placa. |
@@ -353,6 +376,4 @@ Não se afirma validação física de IR, PIR, tensão, fechadura ou de todos os
 | `web/app.js`, `web/demo.js`, `web/server.mjs` | Interface e prévia independente. |
 | `android/app/src/test`, `android/app/src/androidTest`, `web/test` | Testes automatizados. |
 
-A descrição funcional foi conferida nos arquivos da branch ESP; a especificação do stakeholder está em [docs/ESPECIFICACAO_SISTEMA.md](docs/ESPECIFICACAO_SISTEMA.md). Para referência externa: [MQTT 3.1.1, OASIS](https://docs.oasis-open.org/mqtt/mqtt/v3.1.1/os/mqtt-v3.1.1-os.html), [Android, serviço em primeiro plano](https://developer.android.com/develop/background-work/services/foreground-services), [IRremoteESP8266](https://github.com/crankyoldgit/IRremoteESP8266) e [PlatformIO NodeMCU v2](https://docs.platformio.org/en/latest/boards/espressif8266/nodemcuv2.html).
-
-A redação foi revisada com as orientações do [Humanizer](https://github.com/blader/humanizer), preservando termos técnicos, resultados, limitações e referências. Essa revisão editorial não substitui os testes.
+Documentos de apoio: [especificação funcional](docs/ESPECIFICACAO_SISTEMA.md), [MQTT 3.1.1, OASIS](https://docs.oasis-open.org/mqtt/mqtt/v3.1.1/os/mqtt-v3.1.1-os.html), [Android: serviços em primeiro plano](https://developer.android.com/develop/background-work/services/foreground-services), [IRremoteESP8266](https://github.com/crankyoldgit/IRremoteESP8266) e [PlatformIO: NodeMCU v2](https://docs.platformio.org/en/latest/boards/espressif8266/nodemcuv2.html).

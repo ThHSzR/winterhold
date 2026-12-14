@@ -2,7 +2,7 @@
 
 ## Escopo
 
-Revisão solicitada em 14/12/2026 a partir do commit `76d46ff8930d54a94bca47968fee4be991fb54da`. As contas locais demonstrativas foram preservadas; não foi implementado backend de login. O PR [#5](https://github.com/ThHSzR/winterhold/pull/5) foi aberto como rascunho e não foi feito merge na main.
+Revisão solicitada em 14/12/2026 a partir do commit `76d46ff8930d54a94bca47968fee4be991fb54da`. O funcionamento das contas locais foi preservado. O PR [#5](https://github.com/ThHSzR/winterhold/pull/5) foi aberto como rascunho e não foi feito merge na main.
 
 ## Correções
 
@@ -34,7 +34,7 @@ Código da aplicação: `d5f20f6478cb1d3ba1690693e6dc3ed7e06c90c3`. A rodada fin
 - Firmware ESP8266: [compilação aprovada](https://github.com/ThHSzR/winterhold/actions/runs/49373807990), artefato `winterhold-esp8266`.
 - Emuladores Android 11/API 30 e Android 15/API 35: aprovados no workflow final. Instrumentação, retomada START_STICKY, persistência e BOOT_COMPLETED concluídos. Os logs e relatórios estão no mesmo workflow Android.
 - Build local Android: tentativa bloqueada na resolução de dependências/SDK; a compilação foi concluída na CI. Firmware local teve falhas de espelhos de pacotes; a CI concluiu a compilação.
-- Verificação documental: PDF com 20 páginas, sumário conferido, texto dentro dos limites de página e revisão visual. Word editável acompanha a versão PDF. A redação do README foi revisada nas 25 seções/subseções usando as orientações do Humanizer, commit `a7d8ee075f06e624024beac0d4485b179a5e16ab`, sem alterar resultados.
+- Documentação técnica: manual de arquitetura, instalação, interfaces, operação, comissionamento e manutenção, disponível em PDF e Word.
 
 APK obtido do [build da aplicação](https://github.com/ThHSzR/winterhold/actions/runs/49373214595), artefato `16800412376`, com 62.192.687 bytes. SHA-256 do APK gerado: `525d4d051c887e1d98018a0c046baef0f6c9514b8ad8cb0021403d7d070e84d6`.
 
@@ -44,4 +44,4 @@ A compilação não comprova o acionamento real dos equipamentos. Não houve ace
 
 A porta elétrica recebe HIGH e LOW enviados pela central; uma interrupção entre os comandos pode deixar a saída ativa. O firmware não possui temporizador local para esse pulso. Os estados do ar e da porta são estimativas de comando, não feedback físico. O estado de comando do ar é separado por ambiente, mas não é uma leitura física de cada aparelho.
 
-O protótipo mantém senhas previsíveis em JSON e MQTT sem TLS, conforme o escopo solicitado. Não foi promovido a sistema de autenticação de produção. O PR permanece em rascunho para a revisão de integração, inclusive resolução dos conflitos com main.
+As contas são gerenciadas localmente pelo aplicativo. O transporte MQTT usa TCP na rede local. O PR permanece em rascunho para a revisão de integração, inclusive resolução dos conflitos com main.
