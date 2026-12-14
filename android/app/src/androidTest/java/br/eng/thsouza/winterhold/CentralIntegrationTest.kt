@@ -153,6 +153,41 @@ class CentralIntegrationTest {
         socket.getOutputStream().flush()
     }
 
+    @Test fun scheduledAirUsesTemperatureOfScheduledRoom() {
+        instrumentation.runOnMainSync {
+            DemoCentral.store.liveMode = true
+            DemoCentral.store.saveEnvironment(EnvironmentProfile("ci-sched-a", "Sala A"))
+            DemoCentral.store.saveEnvironment(EnvironmentProfile("ci-sched-b", "Sala B"))
+            DemoCentral.store.selectEnvironment("ci-sched-b")
+        }
+        connectMqtt("ci-schedule-subscriber").use { subscriber ->
+            val subscribeBody = byteArrayOf(0, 7) + mqttString("winterhold/+/ir/enviar") + byteArrayOf(0)
+            subscriber.getOutputStream().write(mqttPacket(0x82, subscribeBody))
+            assertEquals(0x90, readMqttPacket(subscriber).first)
+            instrumentation.runOnMainSync {
+                DemoCentral.sendTestAc("ci-sched-a", true, 18)
+                DemoCentral.sendTestAc("ci-sched-b", true, 28)
+            }
+            readMqttPacket(subscriber)
+            readMqttPacket(subscriber)
+            assertEquals(18, DemoCentral.acTemperatureFor("ci-sched-a"))
+            assertEquals(28, DemoCentral.acTemperatureFor("ci-sched-b"))
+            val schedule = AcSchedule("ci-schedule-a", "ci-sched-a", setOf(1), "12:00", "13:00")
+            instrumentation.runOnMainSync {
+                DemoCentral.store.saveSchedule(schedule)
+                val monday = java.util.Calendar.getInstance().apply {
+                    set(2026, java.util.Calendar.DECEMBER, 14, 12, 30)
+                }
+                DemoCentral.runAcSchedules(monday)
+            }
+            val packet = readMqttPacket(subscriber).second
+            val topicLength = ((packet[0].toInt() and 255) shl 8) or (packet[1].toInt() and 255)
+            assertEquals("winterhold/ci-sched-a/ir/enviar", String(packet, 2, topicLength))
+            val command = JSONObject(String(packet, 2 + topicLength, packet.size - 2 - topicLength))
+            assertEquals("0xB21F18", command.getString("value"))
+        }
+    }
+
     @Test fun mqttBrokerRoutesPublishedTopicsToSubscribers() {
         instrumentation.runOnMainSync {
             DemoCentral.store.liveMode = true

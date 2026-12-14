@@ -373,9 +373,8 @@ object DemoCentral {
         store.removeSchedule(id)
     }
 
-    private fun runAcSchedules() {
+    internal fun runAcSchedules(calendar: java.util.Calendar = java.util.Calendar.getInstance()) {
         if (!store.liveMode || !mqttStatus.startsWith("Recebendo")) return
-        val calendar = java.util.Calendar.getInstance()
         val weekday = (calendar.get(java.util.Calendar.DAY_OF_WEEK) + 5) % 7 + 1
         val minute = calendar.get(java.util.Calendar.HOUR_OF_DAY) * 60 +
             calendar.get(java.util.Calendar.MINUTE)
@@ -389,7 +388,7 @@ object DemoCentral {
         }.map { it.deviceId }.toSet()
         ((activeRooms - previouslyActiveRooms) + restartedRooms).forEach { deviceId ->
             val schedule = activeSchedules.first { it.deviceId == deviceId }
-            sendTestAc(deviceId, true, testAcTemperature)
+            sendTestAc(deviceId, true)
             scheduleStatus = "$deviceId: ar ligado às ${schedule.start}"
         }
         (previouslyActiveRooms - activeRooms).forEach { deviceId ->

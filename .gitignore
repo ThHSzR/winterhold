@@ -5,3 +5,6 @@ android/app/src/main/jniLibs/
 android/app/src/main/assets/bridge/
 android/runtime-lock.json.tmp
 *.log
+
+__pycache__/
+*.pyc

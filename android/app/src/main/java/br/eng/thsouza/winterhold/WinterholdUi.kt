@@ -1464,15 +1464,3 @@ private fun EnvironmentEditor(profile: EnvironmentProfile?, staffUsers: List<Web
         }) { Text("Salvar") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } })
 }
-
-@Composable
-private fun LimitSlider(label: String, value: Float, unit: String,
-                        range: ClosedFloatingPointRange<Float>, onChange: (Float) -> Unit) {
-    Column {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(label, color = Muted, fontSize = 13.sp, modifier = Modifier.weight(1f))
-            Text("${value.toInt()} $unit", color = Ice, fontWeight = FontWeight.Bold)
-        }
-        Slider(value = value, onValueChange = onChange, valueRange = range)
-    }
-}

@@ -1,10 +1,10 @@
 # Winterhold
 
-[Baixar APK publicado na main](https://raw.githubusercontent.com/ThHSzR/winterhold/main/dist/winterhold-demo-debug.apk) · [Código Android](android/) · [Firmware](backend/) · [Web](web/)
+[Baixar APK Android](https://raw.githubusercontent.com/ThHSzR/winterhold/main/dist/winterhold-demo-debug.apk) · [Código Android](android/) · [Firmware](backend/) · [Web](web/)
 
 O Winterhold monitora temperatura, umidade e tensão elétrica por sala e opera portas e aparelhos de ar-condicionado. Uma placa ESP8266/NodeMCU v2 coleta os sinais e recebe comandos por MQTT. O aplicativo Android reúne o receptor MQTT, a persistência, as regras de operação, os alertas e o servidor web. O navegador acessa o mesmo estado da central.
 
-Documentação da versão Android **0.8.0**, código **9**, na branch **ESP**. Para obter um binário correspondente, use o artefato de build dessa branch ou compile o projeto. O link de download no topo aponta para a versão publicada na `main`.
+Documentação da versão Android **0.9.0**, código **10**. A branch `main` reúne a versão integrada. O APK direto é atualizado pelo workflow Android após a compilação e os testes; a identificação do último binário publicado fica em [dist/README.md](dist/README.md).
 
 [Manual técnico em PDF](docs/Documentacao_Oficial_Winterhold.pdf) · [Manual editável](docs/Documentacao_Oficial_Winterhold.docx)
 
@@ -71,7 +71,7 @@ O fator inicial é zero: nesse estado, a tensão publicada é `null`. O fator de
 
 ## 3 Instalação e primeiro uso
 
-1. Obtenha a branch `ESP` e compile conforme a seção 13. Para a versão publicada, use o APK da `main`.
+1. Obtenha a branch `main` e compile conforme a seção 13 ou use o APK publicado no link do início deste documento.
 2. Instale em Android API 26 ou superior. O pacote com runtime WhatsApp integrado é ARM64; outras arquiteturas exigem build compatível.
 3. Abra o Winterhold e permita notificações, SMS e execução sem restrição de bateria conforme os recursos utilizados.
 4. Entre com uma das contas iniciais da seção 4. O modo real inicia ativo e a simulação fica pausada após reinício.
@@ -123,7 +123,7 @@ O estado apresentado é o comando solicitado, mantido separadamente por ID de am
 
 Professores e admin configuram início, fim e dias de segunda a sábado. A agenda se repete semanalmente até ser removida; domingo e intervalos que atravessam a meia-noite são rejeitados. Na mesma sala, faixas sobrepostas em dias comuns são recusadas; intervalos adjacentes são aceitos. Há limite de 100 agendas.
 
-A execução usa o relógio/fuso do Android e ciclos de cinco segundos. A central e o MQTT precisam estar ativos. Ao entrar em um intervalo, envia ligar; ao sair, envia desligar. Editar/remover agendas não deve deixar um comando associado a uma sala que deixou de estar agendada. O reinício dentro de um intervalo pode reenviar ligar. Não existe comprovação de execução física ou fila garantida de recuperação de comandos perdidos.
+A execução usa o relógio/fuso do Android e ciclos de cinco segundos. A central e o MQTT precisam estar ativos. Ao entrar em um intervalo, envia ligar; ao sair, envia desligar. Editar/remover agendas não deve deixar um comando associado a uma sala que deixou de estar agendada. A temperatura solicitada é mantida por sala durante a execução da central; a agenda usa o último ajuste daquela sala, ou 25 °C se ainda não houve ajuste. O reinício dentro de um intervalo pode reenviar ligar. Não existe comprovação de execução física ou fila garantida de recuperação de comandos perdidos.
 
 ### Janela de presença
 
@@ -300,7 +300,9 @@ A porta está definida como `/dev/ttyUSB*`; adapte-a ao computador. Dependência
 
 ### Integração contínua
 
-Os workflows Android e Web verificam pushes em `ESP`, além de `main` e `APK`. O Android compila APK/testes e executa emuladores API 30 e 35. Só o job da `main` publica automaticamente o APK em `dist`; testar ESP não faz merge nem substitui esse download.
+Os workflows Android e Web verificam pushes em `main`, `ESP` e `APK`. O Android compila APK/testes e executa emuladores API 30 e 35. O workflow do firmware também compila a NodeMCU v2. Só o job da `main` publica automaticamente o APK em `dist`. O APK versionado também fornece as bibliotecas e os certificados verificados usados como alternativa na preparação do runtime; ele deve ser preservado.
+
+Os guias de cada componente apontam para este README como referência funcional. Os manuais em PDF e Word reproduzem essas instruções. Planos de protótipo e relatórios substituídos podem ser consultados no histórico Git.
 
 ## 14 Diagnóstico
 
@@ -376,4 +378,4 @@ Não há fila de recuperação no firmware para amostras perdidas durante uma de
 | `web/app.js`, `web/demo.js`, `web/server.mjs` | Interface e prévia independente. |
 | `android/app/src/test`, `android/app/src/androidTest`, `web/test` | Testes automatizados. |
 
-Documentos de apoio: [especificação funcional](docs/ESPECIFICACAO_SISTEMA.md), [MQTT 3.1.1, OASIS](https://docs.oasis-open.org/mqtt/mqtt/v3.1.1/os/mqtt-v3.1.1-os.html), [Android: serviços em primeiro plano](https://developer.android.com/develop/background-work/services/foreground-services), [IRremoteESP8266](https://github.com/crankyoldgit/IRremoteESP8266) e [PlatformIO: NodeMCU v2](https://docs.platformio.org/en/latest/boards/espressif8266/nodemcuv2.html).
+Referências técnicas: [MQTT 3.1.1, OASIS](https://docs.oasis-open.org/mqtt/mqtt/v3.1.1/os/mqtt-v3.1.1-os.html), [Android: serviços em primeiro plano](https://developer.android.com/develop/background-work/services/foreground-services), [IRremoteESP8266](https://github.com/crankyoldgit/IRremoteESP8266) e [PlatformIO: NodeMCU v2](https://docs.platformio.org/en/latest/boards/espressif8266/nodemcuv2.html).
