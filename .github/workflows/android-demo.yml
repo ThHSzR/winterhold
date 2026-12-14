@@ -3,7 +3,7 @@ name: Android demo
 on:
   pull_request:
   push:
-    branches: [APK, main]
+    branches: [APK, main, ESP]
   workflow_dispatch:
 
 permissions:

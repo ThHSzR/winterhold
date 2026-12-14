@@ -2,7 +2,7 @@ name: Web demo
 
 on:
   push:
-    branches: [APK, main]
+    branches: [APK, main, ESP]
   pull_request:
 
 jobs:

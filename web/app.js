@@ -181,12 +181,12 @@ function roomOverview(selected) {
     <p>COOLIX · 24 bits · sem repetição extra</p><p role="status">${escapeHtml(control.acStatus || 'Aguardando comando')}</p></section>`;
   const door = ['admin', 'professor', 'staff'].includes(state.role)
     ? roomDoorCard(room, true) : '';
-  const schedules = state.role === 'professor'
+  const schedules = ['admin', 'professor'].includes(state.role)
     ? (state.acSchedules || []).filter(item => item.deviceId === roomId)
       .map(item => `<div class="route-row"><strong>${item.days.map(day => ['Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'][day - 1]).join(', ')} · ${escapeHtml(item.start)}–${escapeHtml(item.end)}</strong>
         <button class="btn ghost small" data-action="remove-ac-schedule" data-id="${escapeHtml(item.id)}">Remover</button></div>`).join('')
     : '';
-  const schedule = state.role === 'professor'
+  const schedule = ['admin', 'professor'].includes(state.role)
     ? `<section class="card card-pad"><h2>Agendamento semanal</h2><p>Recorrente, não é alarme de uma vez; permanece até remover.</p><form id="schedule-form">
       <input type="hidden" name="id" value="${escapeHtml(roomId)}">
       <div class="chip-row">${['Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'].map((day, i) =>
@@ -218,7 +218,7 @@ function roomDoorCard(room, canOperate) {
     ${canShowAction ? `<button class="btn ${open ? 'secondary' : ''}" data-action="${action}" data-id="${escapeHtml(room.id || room.deviceId || state.selectedDeviceId || '')}" ${disabled ? 'disabled' : ''}>${open
       ? electric ? 'Registrar porta fechada' : 'Solicitar fechamento via WhatsApp'
       : electric ? 'Abrir porta' : 'Solicitar abertura via WhatsApp'}</button>` : ''}
-    ${open && electric && state.role === 'professor' ? '<p>O staff registra o fechamento após fechar a porta presencialmente.</p>' : ''}
+    ${open && electric && ['admin', 'professor'].includes(state.role) ? '<p>O staff registra o fechamento após fechar a porta presencialmente.</p>' : ''}
     <p role="status">${escapeHtml(state.doorStatus || '')}</p>
     <p>${electric
       ? 'O fechamento físico é feito pelo staff; registrar fechada não aciona o relé. O estado é estimado.'

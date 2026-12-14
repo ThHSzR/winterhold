@@ -36,7 +36,7 @@ class CentralIntegrationTest {
         val connection = URL("http://127.0.0.1:8790/api/v1/login").openConnection() as HttpURLConnection
         connection.requestMethod = "POST"; connection.doOutput = true
         connection.setRequestProperty("X-Winterhold-Request", "1")
-        connection.outputStream.use { it.write(JSONObject().put("username", "instrumentation").put("password", testPassword).toString().toByteArray()) }
+        connection.outputStream.use { it.write(JSONObject().put("username", "admin").put("password", "admin").toString().toByteArray()) }
         assertEquals(200, connection.responseCode)
         session = connection.getHeaderField("Set-Cookie").substringBefore(';')
         connection.disconnect()
@@ -275,7 +275,14 @@ class CentralIntegrationTest {
         assertEquals("esp", initialState.getString("mode"))
         assertFalse(initialState.has("webUsers"))
         assertTrue(initialState.getJSONObject("settings").getString("mqttSecret").isNotBlank())
-        val environment = """{"type":"saveEnvironment","environment":{"id":"ci-esp","name":"Laboratório","icon":"lab","limits":{"temperatureMin":18,"temperatureMax":25,"humidityMin":30,"humidityMax":70,"voltageMin":198,"voltageMax":242}}}"""
+        var staffId = ""
+        instrumentation.runOnMainSync {
+            val users = DemoCentral.webUsers!!
+            val staff = users.users.first { it.username == "staff" }
+            users.edit(staff.id, staff.name, staff.username, "staff", "+5511999999999")
+            staffId = staff.id
+        }
+        val environment = """{"type":"saveEnvironment","environment":{"id":"ci-esp","name":"Laboratório","icon":"lab","doorType":"electric","guardStaffId":"$staffId","limits":{"temperatureMin":18,"temperatureMax":25,"humidityMin":30,"humidityMax":70,"voltageMin":198,"voltageMax":242}}}"""
         assertEquals(200, request("/api/v1/action", environment).first)
         assertEquals(400, request("/api/v1/action", environment.replace("\"temperatureMin\":18", "\"temperatureMin\":30")).first)
         publishMqttSample()

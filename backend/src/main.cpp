@@ -349,7 +349,7 @@ void loop() {
 
   if (millis() - ultimaPublicacao >= PUBLISH_INTERVAL_MS) {
     ultimaPublicacao = millis();
-    if (clienteMqtt.connected()) publicarLeitura();
+    if (clienteMqtt.connected()) { publicarLeitura(); publicarPresenca(); }
   }
   delay(2);
 }

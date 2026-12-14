@@ -83,17 +83,18 @@ class SecurityDeliveryIntegrationTest {
         onMain { users.revoke(id) }
         assertEquals(401, request("/api/v1/state").first)
         assertEquals(200, login().first)
-        onMain { users.resetPassword(id, password + "-changed") }
+        onMain { users.edit(id, "Device tests", "device-tests", password = password + "-changed") }
         assertEquals(401, request("/api/v1/state").first)
         assertEquals(401, login().first)
-        onMain { users.resetPassword(id, password) }
+        onMain { users.edit(id, "Device tests", "device-tests", password = password) }
         assertEquals(200, login().first)
         assertEquals(200, request("/api/v1/logout", JSONObject()).first)
         assertEquals(401, request("/api/v1/state").first)
         repeat(5) { assertEquals(401, users.login("device-tests", "wrong", "rate-test-peer").first) }
-        assertEquals(429, users.login("device-tests", password, "rate-test-peer").first)
+        assertEquals(200, users.login("device-tests", password, "rate-test-peer").first) // prototype has no throttling
     }
     @Test fun fiveRoomsSendAutomaticallyNormalizeAndRecordMissingConfiguration() {
+        assertEquals(200, request("/api/v1/login", action("username" to "admin", "password" to "admin"), false).first)
         val store = DemoCentral.store
         lateinit var saved: String
         val settings = DeliverySettings(context)

@@ -5,6 +5,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DemoStoreTest {
+    @Test fun staleHighPresenceDoesNotKeepAnEmptyRoomOn() {
+        val guard = AcPresenceGuard()
+        val room = "sala-02"
+        guard.updateActiveRooms(setOf(room), 100_000L, mapOf(room to (true to 0L)))
+        assertEquals(setOf(room), guard.updateActiveRooms(setOf(room), 400_000L, emptyMap()))
+    }
+
     @Test fun collectionPointsCanBeAddedAndRemovedWithoutRemovingTestPoint() {
         val store = DemoStore().apply { liveMode = true }
         val testPoint = EnvironmentProfile(

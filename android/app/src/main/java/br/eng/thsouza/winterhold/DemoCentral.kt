@@ -51,7 +51,10 @@ object DemoCentral {
     private var relayCommandSequence = 0
     private var expectedRelayState: Pair<String, String>? = null
     private val activeAcSchedules = mutableSetOf<String>()
+    private var scheduledRooms = emptySet<String>()
+    private var activeScheduleKeys = emptySet<String>()
     private val acPresenceGuard = AcPresenceGuard()
+    private val doorPulses = mutableSetOf<String>()
     private var localLoginToken: String? = null
     var currentUserId by mutableStateOf("")
         private set
@@ -150,6 +153,7 @@ object DemoCentral {
         require(store.liveMode) { "Abertura de sala disponível somente em modo real" }
         val room = store.environments[deviceId] ?: throw IllegalArgumentException("Sala desconhecida")
         if (room.doorType == "electric") {
+            require(deviceId !in doorPulses) { "Aguarde o fim do pulso da porta" }
             val logId = addDoorAccessLog(room, role, actorId, actorName, "open", "electric",
                 "pending", "Comando de abertura elétrica em andamento.")
             try {
@@ -160,7 +164,9 @@ object DemoCentral {
                 require(recordRoomDoorState(deviceId, "open")) { "Sala desconhecida" }
                 doorStatus = "Comando enviado; estado estimado como aberta para ${room.name}"
                 updateDoorAccessLog(logId, "pending", "Comando HIGH enviado; aguardando o fim do pulso elétrico.")
+                doorPulses += deviceId
                 main.postDelayed({
+                    doorPulses -= deviceId
                     val activeBroker = mqtt
                     if (activeBroker == null) {
                         val detail = "Comando HIGH enviado, mas não foi possível enviar LOW: MQTT indisponível"
@@ -355,7 +361,10 @@ object DemoCentral {
             val anotherActiveScheduleForRoom = store.acSchedules.any {
                 it.id != id && it.id in activeAcSchedules && it.deviceId == schedule.deviceId
             }
-            if (!anotherActiveScheduleForRoom) sendTestAc(schedule.deviceId, false)
+            if (!anotherActiveScheduleForRoom) {
+                sendTestAc(schedule.deviceId, false)
+                scheduledRooms = scheduledRooms - schedule.deviceId
+            }
             activeAcSchedules.remove(id)
         }
         store.removeSchedule(id)
@@ -369,10 +378,13 @@ object DemoCentral {
             calendar.get(java.util.Calendar.MINUTE)
         val activeSchedules = store.activeSchedulesAt(weekday, minute)
         val activeNow = activeSchedules.map { it.id }.toSet()
-        val previouslyActiveRooms = store.acSchedules.filter { it.id in activeAcSchedules }
-            .map { it.deviceId }.toSet()
+        val previouslyActiveRooms = scheduledRooms
         val activeRooms = activeSchedules.map { it.deviceId }.toSet()
-        (activeRooms - previouslyActiveRooms).forEach { deviceId ->
+        val scheduleKeys = activeSchedules.map { "${calendar.get(java.util.Calendar.YEAR)}:${calendar.get(java.util.Calendar.DAY_OF_YEAR)}:${it.id}:${it.deviceId}:${it.start}:${it.end}" }.toSet()
+        val restartedRooms = activeSchedules.filter { schedule ->
+            scheduleKeys.any { it.endsWith(":${schedule.id}:${schedule.deviceId}:${schedule.start}:${schedule.end}") && it !in activeScheduleKeys }
+        }.map { it.deviceId }.toSet()
+        ((activeRooms - previouslyActiveRooms) + restartedRooms).forEach { deviceId ->
             val schedule = activeSchedules.first { it.deviceId == deviceId }
             sendTestAc(deviceId, true, testAcTemperature)
             scheduleStatus = "$deviceId: ar ligado às ${schedule.start}"
@@ -386,6 +398,10 @@ object DemoCentral {
         }
         activeAcSchedules.clear()
         activeAcSchedules.addAll(activeNow)
+        scheduledRooms = activeRooms
+        activeScheduleKeys = scheduleKeys
+        // Adjacent schedules start a fresh presence window, even in the same room.
+        acPresenceGuard.updateActiveRooms(activeRooms - restartedRooms, System.currentTimeMillis(), testPresence.toMap())
         acPresenceGuard.updateActiveRooms(activeRooms, System.currentTimeMillis(), testPresence.toMap())
             .forEach { deviceId ->
                 sendTestAc(deviceId, false)
@@ -892,9 +908,9 @@ internal class DemoHttpServer(
                 .put("doorType", if (role == "student") JSONObject.NULL else profile.doorType)
                 .put("guardStaffId", if (role == "student") "" else profile.guardStaffId)
                     .put("guardName", if (role == "student") "" else
-                        webUsers?.users?.firstOrNull { it.id == profile.guardStaffId }?.name.orEmpty())
+                        DemoCentral.webUsers?.users?.firstOrNull { it.id == profile.guardStaffId }?.name.orEmpty())
                     .put("guardPhone", if (role == "admin")
-                        webUsers?.users?.firstOrNull { it.id == profile.guardStaffId }?.phone.orEmpty() else "")
+                        DemoCentral.webUsers?.users?.firstOrNull { it.id == profile.guardStaffId }?.phone.orEmpty() else "")
                     .put("doorState", if (role == "student") JSONObject.NULL else profile.doorState)
                     .put("doorStateAt", if (role == "student") JSONObject.NULL else profile.doorStateAt)
                 .put("lastSeen", store.lastSeen[profile.deviceId] ?: JSONObject.NULL)
@@ -906,12 +922,12 @@ internal class DemoHttpServer(
                         put("voltageMin", profile.voltageMin).put("voltageMax", profile.voltageMax)
                     }
                 }) }))
-            .put("staffUsers", JSONArray(if (role == "admin") webUsers?.users?.filter {
+            .put("staffUsers", JSONArray(if (role == "admin") DemoCentral.webUsers?.users?.filter {
                 it.role == "staff" && it.active && it.phone.isNotBlank()
             }?.map {
                 JSONObject().put("id", it.id).put("name", it.name).put("phone", it.phone)
             } ?: emptyList<JSONObject>() else emptyList<JSONObject>()))
-            .put("acSchedules", JSONArray(if (can(role, "schedule")) store.acSchedules.map { schedule -> JSONObject()
+            .put("acSchedules", JSONArray(if (DemoCentral.can(role, "schedule")) store.acSchedules.map { schedule -> JSONObject()
                 .put("id", schedule.id).put("deviceId", schedule.deviceId).put("days", JSONArray(schedule.days.sorted()))
                 .put("start", schedule.start).put("end", schedule.end).put("enabled", schedule.enabled) }
                 else emptyList<JSONObject>()))
@@ -922,7 +938,7 @@ internal class DemoHttpServer(
                     .put("actorRole", entry.actorRole).put("action", entry.action)
                     .put("method", entry.method).put("status", entry.status).put("detail", entry.detail)
             } else emptyList<JSONObject>()))
-            .put("scheduleMigrationNotice", if (can(role, "schedule")) store.scheduleMigrationNotice else "")
+            .put("scheduleMigrationNotice", if (DemoCentral.can(role, "schedule")) store.scheduleMigrationNotice else "")
             .put("physicalTests", JSONArray(if (store.liveMode && role == "admin")
                 (store.environments.keys + DemoCentral.testPresence.keys + DemoCentral.testIrSignals.keys +
                     DemoCentral.testRelayStates.keys).distinct().sorted().map { physicalTestSnapshot(it) }
@@ -932,8 +948,8 @@ internal class DemoHttpServer(
             }
                 ?: JSONObject.NULL)
             .put("mqttAvailable", DemoCentral.mqttStatus.startsWith("Recebendo"))
-            .put("doorStatus", if (can(role, "door")) doorStatus else "")
-            .put("scheduleStatus", if (can(role, "schedule")) scheduleStatus else "")
+            .put("DemoCentral.doorStatus", if (DemoCentral.can(role, "door")) DemoCentral.doorStatus else "")
+            .put("DemoCentral.scheduleStatus", if (DemoCentral.can(role, "schedule")) DemoCentral.scheduleStatus else "")
             .put("settings", DeliverySettings(context).let { settings -> JSONObject()
                 .put("smtpHost", if (role == "admin") settings.smtpHost else "")
                 .put("smtpUser", if (role == "admin") settings.smtpUser else "")
@@ -970,7 +986,7 @@ internal class DemoHttpServer(
                 ?: id == EnvironmentProfile.TEST_POINT_ID)
             .put("doorType", room?.doorType ?: "electric")
             .put("guardStaffId", room?.guardStaffId.orEmpty())
-            .put("guardName", webUsers?.users?.firstOrNull { it.id == room?.guardStaffId }?.name.orEmpty())
+            .put("guardName", DemoCentral.webUsers?.users?.firstOrNull { it.id == room?.guardStaffId }?.name.orEmpty())
             .put("doorState", room?.doorState ?: "closed")
             .put("doorStateAt", room?.doorStateAt ?: 0L)
             .put("temperature", latest?.temperature ?: JSONObject.NULL)
@@ -1007,14 +1023,14 @@ internal class DemoHttpServer(
             }
             "setAcPower" -> {
                 val id = action.getString("id")
-                require(can(role, "air")) { "Seu perfil não pode controlar o ar" }
+                require(DemoCentral.can(role, "air")) { "Seu perfil não pode controlar o ar" }
                 require(store.liveMode && id == store.selectedDeviceId) { "Selecione um dispositivo real" }
                 require(DemoCentral.canSendTestIr(id)) { "Emissão IR indisponível" }
                 DemoCentral.sendTestAc(id, action.getBoolean("power"))
             }
             "setAcTemperature" -> {
                 val id = action.getString("id")
-                require(can(role, "air")) { "Seu perfil não pode controlar o ar" }
+                require(DemoCentral.can(role, "air")) { "Seu perfil não pode controlar o ar" }
                 require(store.liveMode && id == store.selectedDeviceId) { "Selecione um dispositivo real" }
                 require(DemoCentral.canSendTestIr(id)) { "Emissão IR indisponível" }
                 DemoCentral.sendTestAc(id, true, action.getInt("temperature"))
@@ -1026,22 +1042,22 @@ internal class DemoHttpServer(
             "openDoor" -> {
                 val id = action.getString("id")
                 require(id == store.selectedDeviceId) { "Selecione a sala antes de abrir a porta" }
-                openRoomDoor(id, role, actor?.id ?: currentUserId, actor?.name ?: currentUserName)
+                DemoCentral.openRoomDoor(id, role, actor?.id ?: DemoCentral.currentUserId, actor?.name ?: DemoCentral.currentUserName)
             }
             "closeDoor" -> {
                 val id = action.getString("id")
                 require(id == store.selectedDeviceId) { "Selecione a sala antes de atualizar a porta" }
-                closeRoomDoor(id, role, actor?.id ?: currentUserId, actor?.name ?: currentUserName)
+                DemoCentral.closeRoomDoor(id, role, actor?.id ?: DemoCentral.currentUserId, actor?.name ?: DemoCentral.currentUserName)
             }
             "saveAcSchedule" -> {
                 val id = action.getString("id")
                 require(id == store.selectedDeviceId) { "Selecione a sala antes de agendar" }
                 val daysArray = action.getJSONArray("days")
                 val days = (0 until daysArray.length()).map { daysArray.getInt(it) }.toSet()
-                saveSchedule(AcSchedule(action.optString("scheduleId").ifBlank { UUID.randomUUID().toString() },
+                DemoCentral.saveSchedule(AcSchedule(action.optString("scheduleId").ifBlank { UUID.randomUUID().toString() },
                     id, days, action.getString("start"), action.getString("end")), role)
             }
-            "removeAcSchedule" -> removeSchedule(action.getString("scheduleId"), role)
+            "removeAcSchedule" -> DemoCentral.removeSchedule(action.getString("scheduleId"), role)
             "saveEnvironment" -> {
                 require(role == "admin") { "Somente admin pode cadastrar salas" }
                 val profile = action.getJSONObject("environment")
@@ -1068,7 +1084,7 @@ internal class DemoHttpServer(
                         store.currentEnvironments[profile.optString("id")]?.doorState ?: "closed"),
                     doorStateAt = profile.optLong("doorStateAt",
                         store.currentEnvironments[profile.optString("id")]?.doorStateAt ?: 0L))
-                require(webUsers?.users?.any {
+                require(DemoCentral.webUsers?.users?.any {
                     it.id == environment.guardStaffId && it.role == "staff" && it.active && it.phone.isNotBlank()
                 } == true) {
                     "Atribua um usuário staff ativo com contato WhatsApp"

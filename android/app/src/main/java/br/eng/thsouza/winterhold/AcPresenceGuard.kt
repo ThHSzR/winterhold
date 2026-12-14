@@ -28,7 +28,7 @@ internal class AcPresenceGuard(
                 rooms[roomId] = RoomState(
                     windowStartedAt = now,
                     nextWindowAt = now,
-                    motionDetected = presence[roomId]?.first == true
+                    motionDetected = presence[roomId]?.let { it.first && now - it.second in 0..15_000L } == true
                 )
             }
         }
@@ -38,7 +38,7 @@ internal class AcPresenceGuard(
             if (state.disabled) return@forEach
             if (state.windowStartedAt == null && now >= state.nextWindowAt) {
                 state.windowStartedAt = now
-                state.motionDetected = presence[roomId]?.first == true
+                state.motionDetected = presence[roomId]?.let { it.first && now - it.second in 0..15_000L } == true
             }
 
             val startedAt = state.windowStartedAt ?: return@forEach
