@@ -54,6 +54,8 @@ internal class AcPresenceGuard(
         return roomsWithoutMotion
     }
 
+    fun resetRooms(roomIds: Set<String>) { roomIds.forEach { rooms.remove(it) } }
+
     fun observePresence(roomId: String, detected: Boolean, receivedAt: Long) {
         if (!detected) return
         val state = rooms[roomId] ?: return

@@ -401,7 +401,7 @@ object DemoCentral {
         scheduledRooms = activeRooms
         activeScheduleKeys = scheduleKeys
         // Adjacent schedules start a fresh presence window, even in the same room.
-        acPresenceGuard.updateActiveRooms(activeRooms - restartedRooms, System.currentTimeMillis(), testPresence.toMap())
+        acPresenceGuard.resetRooms(restartedRooms)
         acPresenceGuard.updateActiveRooms(activeRooms, System.currentTimeMillis(), testPresence.toMap())
             .forEach { deviceId ->
                 sendTestAc(deviceId, false)

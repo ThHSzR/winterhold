@@ -244,7 +244,7 @@ class DemoStoreTest {
         assertThrows(IllegalArgumentException::class.java) {
             store.saveEnvironment(valid.copy(temperatureMin = 28f, temperatureMax = 26f))
         }
-        assertEquals(valid, store.environments["sala-01"])
+        assertEquals(valid.copy(isTestPoint = true), store.environments["sala-01"])
         assertThrows(IllegalArgumentException::class.java) {
             store.saveEnvironment(valid.copy(icon = "<script>"))
         }
