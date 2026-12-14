@@ -22,7 +22,7 @@ Resumo das mudanças a incluir no commit para a tela de testes físicos, control
   - Aguarda uma confirmação MQTT nova antes de permitir outro comando.
 - **Tela principal**
   - Inclui ligar/desligar o ar pela saída de relé, sujeito às mesmas verificações de estado atual e confirmação.
-  - Inclui seletor visual de temperatura desejada. O botão de envio IR fica desabilitado até identificar e implementar o protocolo do modelo de ar.
+  - Inclui ligar/desligar por IR e ajuste COOLIX de 17 a 30 °C, sem repetição extra.
 - **Documentação e testes**
   - README principal e manual do backend descrevem pinagem, contrato MQTT e os controles.
   - Teste de integração cobre encaminhamento MQTT, recebimento de presença/IR/relé, publicação de comando e confirmação do estado.
@@ -41,5 +41,5 @@ Resumo das mudanças a incluir no commit para a tela de testes físicos, control
 - Android: testes unitários e compilação dos testes instrumentados passaram. As suítes de integração e segurança foram executadas no Galaxy A30 em uma instalação isolada, com identificador e portas diferentes da instalação existente.
 - Web: `node --test web/test/*.test.mjs` valida também a apresentação do relé no modo real e a ausência do controle no modo demo.
 - Teste físico pendente: confirmar a polaridade do módulo de relé, a recepção do controle IR, os sensores e a segurança elétrica da montagem. A confirmação MQTT indica o nível informado pelo ESP, não comprova o estado da carga. Testar inicialmente somente com carga isolada de baixa tensão.
-- Ajuste de temperatura por IR permanece indisponível até identificar e implementar o protocolo do modelo de ar.
+- Ajuste de temperatura por IR implementado para COOLIX 24 bits; ainda requer validação física no equipamento.
 - A telemetria de tensão do ZMPT101B foi preservada; sem calibração o campo permanece `null`.

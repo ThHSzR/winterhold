@@ -213,7 +213,7 @@ A web organiza a navegação para telas largas e estreitas. A barra principal em
 
 Em **Testes**, o APK e a web mostram temperatura, umidade, o último estado de presença, protocolo/bits/repetição/valor hexadecimal do sinal IR e o nível do relé. A web mostra também os horários de recepção e lista dispositivos conhecidos apenas por PIR/IR, mesmo antes de uma leitura válida do DHT22. Valores ausentes permanecem indisponíveis, sem serem convertidos para zero ou ausência de presença.
 
-Na web, a tela exige modo real. Selecionar um ambiente cadastrado atualiza o foco compartilhado da central; selecionar um ID ainda não cadastrado permite apenas consultar o diagnóstico. O relé exige ambiente real selecionado, MQTT ativo, telemetria e estado recentes e nenhuma confirmação pendente. HIGH/LOW é o nível informado pelo ESP, não uma confirmação elétrica da carga. **Enviar temperatura por IR** continua desabilitado até identificar e implementar o protocolo do ar-condicionado. Os testes de integração usam clientes MQTT de bancada isolados; não acionam uma instalação física.
+Na web, a tela exige modo real. Selecionar um ambiente cadastrado atualiza o foco compartilhado da central; selecionar um ID ainda não cadastrado permite apenas consultar o diagnóstico. O relé exige ambiente real selecionado, MQTT ativo, telemetria e estado recentes e nenhuma confirmação pendente. HIGH/LOW é o nível informado pelo ESP, não uma confirmação elétrica da carga. Cada ponto real pode enviar comandos COOLIX de 24 bits para ligar, desligar e ajustar a temperatura entre 17 °C e 30 °C, sem repetição extra. O ponto `sala-01` é reservado como ponto de testes e não pode ser removido. Os testes de integração usam clientes MQTT de bancada isolados; não acionam uma instalação física.
 
 ### 4.2. O que é compartilhado
 
@@ -309,6 +309,8 @@ Cada ambiente real é identificado pelo `DEVICE_ID` do firmware. O nome amigáve
 O ID aceita de **1 a 40 caracteres**, usando letras ASCII, números, `_` e `-`: `[A-Za-z0-9_-]{1,40}`. O nome aceita de **1 a 60 caracteres**, sem espaços sobrando nas extremidades.
 
 Os ícones são `snow`, `classroom`, `lab`, `office` e `server`, representados por símbolos na interface. O ID fica bloqueado no editor de um ambiente existente; mudar o nome não muda o tópico MQTT.
+
+O ponto `sala-01` é reservado para os testes físicos e não pode ser removido. Os demais pontos reais podem ser removidos pela tela Ambientes no APK ou na web. Remover um ponto apaga seu perfil e histórico recente associado no estado da central.
 
 ### 6.2. Criação automática
 
@@ -1497,12 +1499,12 @@ O documento [docs/ISSUE_2.md](docs/ISSUE_2.md) registra a implementação e o es
 
 | Área | Limite atual |
 | --- | --- |
-| Controle de ar-condicionado | Há saída de relé e envio IR genérico no firmware; ajuste de temperatura permanece desabilitado até identificar e implementar o protocolo do equipamento. Relé e montagem exigem validação física. |
+| Controle de ar-condicionado | COOLIX 24 bits implementado para ligar, desligar e ajustar 17–30 °C sem repetição extra. O equipamento real, o emissor e o relé ainda exigem validação física. |
 | Histórico | Janela curta de amostras; sem relatórios, CSV/PDF ou consulta por período. |
 | Backup | Sem exportação/importação completa; backup automático Android desabilitado. |
 | Regras | Comparação direta, sem histerese, escalonamento, agenda ou tempo mínimo de permanência. |
 | Destinatários | Filtros por variável/canal, sem associação individual a ambientes. |
-| Administração de ambientes/contatos | Sem exclusão de ambientes ou contatos pela interface; contato pode ser desativado. |
+| Administração de ambientes/contatos | Ambientes reais podem ser removidos, exceto `sala-01`; pontos demo não têm remoção. Contatos podem ser desativados, mas não removidos pela interface. |
 | Contas web | Sem papéis de somente leitura, recuperação por e-mail ou administração via navegador. |
 | Entrega | Sem fila durável de reenvio automático e sem confirmação final unificada. |
 | Firmware | Sem histórico/fila offline; medições perdidas não são recuperadas. |

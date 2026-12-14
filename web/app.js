@@ -20,6 +20,7 @@ const mainPages = ['inicio', 'ambientes', 'testes', 'alertas', 'historico'];
 let physicalDeviceId = null;
 let metric = 'temperature';
 let alertFilter = 'all';
+let acPreviewTemperature = 25;
 let dialog = null;
 let lastFocused = null;
 const content = document.querySelector('#app-content');
@@ -32,7 +33,7 @@ function showUnlock() {
   document.querySelector('#logout-button').hidden = true;
   backend = 'locked';
   connectionBanner.hidden = true;
-  content.innerHTML = `<section class="card unlock-card"><span class="eyebrow">CENTRAL ANDROID</span><h1>Acessar Winterhold</h1><p>Use o usuário e a senha cadastrados nos Ajustes do aplicativo.</p><form id="unlock-form"><label class="form-field">Usuário<input name="username" autocomplete="username" required maxlength="40"></label><label class="form-field">Senha<input name="password" type="password" autocomplete="current-password" required maxlength="256"></label><button class="btn" type="submit">Entrar</button></form></section>`;
+  content.innerHTML = `<section class="card unlock-card"><span class="eyebrow">CENTRAL ANDROID</span><h1>Acessar Winterhold</h1><p>Contas demo: admin/admin · aluno/aluno · professor/professor · staff/staff. O staff demo precisa de WhatsApp configurado para portas não elétricas.</p><form id="unlock-form"><label class="form-field">Usuário<input name="username" autocomplete="username" required maxlength="40"></label><label class="form-field">Senha<input name="password" type="password" autocomplete="current-password" required maxlength="256"></label><button class="btn" type="submit">Entrar</button></form></section>`;
 }
 function connectionError(message) {
   backend = 'error';
@@ -127,13 +128,16 @@ const environmentName = id => {
   const profile = state.devices?.find(device => device.id === id);
   return profile ? `${environmentIcons[profile.icon] || '❄️'} ${profile.name}` : id;
 };
-const environmentChoices = () => `<div class="chip-row environment-choices" role="group" aria-label="Selecionar ambiente">${(state.devices || []).filter(device => device.favorite).map(device =>
+const environmentChoices = () => `<div class="chip-row environment-choices" role="group" aria-label="Selecionar ambiente">${(state.devices || []).filter(device => state.role !== 'admin' || device.favorite).map(device =>
   `<button class="chip ${state.selectedDeviceId === device.id ? 'active' : ''}" data-action="selected-device" data-id="${escapeHtml(device.id)}" aria-pressed="${state.selectedDeviceId === device.id}">${escapeHtml(environmentName(device.id))}${device.online ? ' · online' : ''}</button>`).join('')}</div>`;
 const time = value => new Intl.DateTimeFormat('pt-BR', { hour: '2-digit', minute: '2-digit' }).format(value);
 const dateTime = value => new Intl.DateTimeFormat('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }).format(value);
+const allowedPages = () => backend === 'preview' || state.role === 'admin' || !state.role
+  ? Object.keys(pages)
+  : ['professor', 'staff'].includes(state.role) ? ['inicio', 'ambientes'] : ['inicio'];
 const currentPage = () => {
   const key = location.hash.slice(1);
-  return Object.hasOwn(pages, key) ? key : 'inicio';
+  return allowedPages().includes(key) ? key : 'inicio';
 };
 function navItem(page, mobile = false) {
   const [label, symbol] = pages[page];
@@ -164,10 +168,83 @@ function chart(values, compact = false) {
 function eventIcon(item) {
   return `<span class="event-icon ${item.severity}">${icon(item.resolved ? 'check' : 'alert')}</span>`;
 }
+function roomOverview(selected) {
+  const roomId = state.selectedDeviceId || '';
+  const room = selected || {};
+  const control = state.relayControl || {};
+  const air = `<section class="card card-pad"><h2>Ar-condicionado COOLIX</h2>
+    <div class="chip-row"><button class="btn" data-action="set-ac-power" data-id="${escapeHtml(roomId)}" data-power="true" ${control.irAvailable ? '' : 'disabled'}>Ligar</button>
+    <button class="btn ghost" data-action="set-ac-power" data-id="${escapeHtml(roomId)}" data-power="false" ${control.irAvailable ? '' : 'disabled'}>Desligar</button></div>
+    <label class="form-field">Temperatura desejada: <output id="ac-temperature-value">${control.acTemperature ?? 25} °C</output>
+    <input type="range" min="17" max="30" step="1" value="${control.acTemperature ?? 25}" data-action="ac-temperature-preview" aria-label="Temperatura desejada"></label>
+    <button class="btn secondary" data-action="set-ac-temperature-preview" data-id="${escapeHtml(roomId)}" ${control.irAvailable ? '' : 'disabled'}>Enviar temperatura</button>
+    <p>COOLIX · 24 bits · sem repetição extra</p><p role="status">${escapeHtml(control.acStatus || 'Aguardando comando')}</p></section>`;
+  const door = ['admin', 'professor', 'staff'].includes(state.role)
+    ? roomDoorCard(room, true) : '';
+  const schedules = state.role === 'professor'
+    ? (state.acSchedules || []).filter(item => item.deviceId === roomId)
+      .map(item => `<div class="route-row"><strong>${item.days.map(day => ['Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'][day - 1]).join(', ')} · ${escapeHtml(item.start)}–${escapeHtml(item.end)}</strong>
+        <button class="btn ghost small" data-action="remove-ac-schedule" data-id="${escapeHtml(item.id)}">Remover</button></div>`).join('')
+    : '';
+  const schedule = state.role === 'professor'
+    ? `<section class="card card-pad"><h2>Agendamento semanal</h2><p>Recorrente, não é alarme de uma vez; permanece até remover.</p><form id="schedule-form">
+      <input type="hidden" name="id" value="${escapeHtml(roomId)}">
+      <div class="chip-row">${['Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'].map((day, i) =>
+        `<label class="chip"><input type="checkbox" name="days" value="${i + 1}" ${i === 4 ? 'checked' : ''}>${day}</label>`).join('')}</div>
+      <div class="environment-ranges"><label class="form-field">Ligar<input type="time" name="start" value="16:00" required></label>
+      <label class="form-field">Desligar<input type="time" name="end" value="18:00" required></label></div>
+      <button class="btn" type="submit" ${state.mode !== 'esp' || !roomId ? 'disabled' : ''}>Salvar horário</button></form>
+      ${schedules}<p>Repete nos dias escolhidos enquanto o APK e a central estiverem ativos.</p>
+      <p role="status">${escapeHtml(state.scheduleMigrationNotice || '')}</p>
+      <p role="status">${escapeHtml(state.scheduleStatus || '')}</p></section>` : '';
+  return `${pageHead('PONTO DE COLETA', escapeHtml(room.name || roomId || 'Selecione uma sala'),
+    `Usuário ${escapeHtml(state.role)}`)}${environmentChoices()}${air}${door}${schedule}`;
+}
+function roomDoorCard(room, canOperate) {
+  if (!room) return '';
+  const open = room.doorState === 'open';
+  const electric = room.doorType !== 'other';
+  const action = open ? 'close-door' : 'open-door';
+  const allowed = canOperate && backend === 'android' && state.mode === 'esp';
+  const canClose = !electric || ['staff', 'admin'].includes(state.role);
+  const canShowAction = allowed && (!open || canClose);
+  const disabled = !allowed || (!open && electric && !state.mqttAvailable);
+  const changedAt = Number(room.doorStateAt || 0);
+  const responsible = room.guardName || 'Responsável não atribuído';
+  return `<section class="card card-pad"><h2>Acesso à sala</h2>
+    <p>${electric ? 'Porta elétrica · pulso no relé do ESP' : 'Porta não elétrica · solicitação por WhatsApp'}</p>
+    <p>Responsável: ${escapeHtml(responsible)}</p>
+    <p>Último estado: <strong>${open ? 'ABERTA' : 'FECHADA'}</strong>${changedAt ? ` · ${dateTime(changedAt)}` : ' · estado inicial registrado'}</p>
+    ${canShowAction ? `<button class="btn ${open ? 'secondary' : ''}" data-action="${action}" data-id="${escapeHtml(room.id || room.deviceId || state.selectedDeviceId || '')}" ${disabled ? 'disabled' : ''}>${open
+      ? electric ? 'Registrar porta fechada' : 'Solicitar fechamento via WhatsApp'
+      : electric ? 'Abrir porta' : 'Solicitar abertura via WhatsApp'}</button>` : ''}
+    ${open && electric && state.role === 'professor' ? '<p>O staff registra o fechamento após fechar a porta presencialmente.</p>' : ''}
+    <p role="status">${escapeHtml(state.doorStatus || '')}</p>
+    <p>${electric
+      ? 'O fechamento físico é feito pelo staff; registrar fechada não aciona o relé. O estado é estimado.'
+      : 'A abertura e o fechamento são solicitações por WhatsApp; o estado é estimado pelo envio, sem confirmação física.'}</p>
+    ${doorAccessLogMarkup(room.id || room.deviceId || state.selectedDeviceId || '')}</section>`;
+}
+function doorAccessLogMarkup(deviceId) {
+  if (!['admin', 'staff'].includes(state.role)) return '';
+  const entries = (state.doorAccessLogs || []).filter(entry => entry.deviceId === deviceId);
+  const statusLabels = { pending: 'Em andamento', completed: 'Concluído', failed: 'Falhou', denied: 'Negado' };
+  const actionLabels = { open: 'Abertura', close: 'Fechamento' };
+  const methodLabels = { electric: 'porta elétrica', whatsapp: 'WhatsApp' };
+  const roleLabels = { admin: 'admin', professor: 'professor', staff: 'staff', student: 'aluno' };
+  const rows = entries.slice(0, 20).map(entry => `<li>
+    <strong>${escapeHtml(dateTime(entry.time))} · ${escapeHtml(entry.actorName)} (${roleLabels[entry.actorRole] || escapeHtml(entry.actorRole)})</strong>
+    <span>${actionLabels[entry.action] || escapeHtml(entry.action)} · ${methodLabels[entry.method] || escapeHtml(entry.method)} · ${statusLabels[entry.status] || escapeHtml(entry.status)}</span>
+    <small>${escapeHtml(entry.detail)}</small></li>`).join('');
+  return `<details class="door-access-log"><summary>Log de acesso (${entries.length})</summary>
+    ${rows ? `<ol>${rows}</ol>` : '<p>Nenhuma ação de acesso registrada.</p>'}
+    ${entries.length > 20 ? '<small>Exibindo os 20 registros mais recentes.</small>' : ''}</details>`;
+}
 function overview() {
   const latest = state.samples[0] || { temperature: null, humidity: null, voltage: null, time: null };
   const live = backend === 'android' && state.mode === 'esp';
   const selected = state.devices?.find(device => device.id === state.selectedDeviceId);
+  if (state.role && state.role !== 'admin') return roomOverview(selected);
   const status = live ? { label: selected?.online ? 'Online' : 'Sem sinal', tone: selected?.online ? 'normal' : 'offline' } : health(state);
   const relevant = live ? state.events.filter(item => !item.simulated && item.deviceId === state.selectedDeviceId) : state.events.filter(item => item.simulated && (!item.deviceId || item.deviceId === state.selectedDeviceId));
   const rows = relevant.slice(0, 3).map(item => `<div class="event-row">
@@ -195,9 +272,12 @@ function overview() {
       <p>Último sinal IR: ${state.relayControl?.ir ? `${escapeHtml(state.relayControl.ir.protocol)} · ${state.relayControl.ir.bits} bits · ${escapeHtml(state.relayControl.ir.code)}${state.relayControl.ir.repeat ? ' · repetição' : ''}` : 'indisponível'}</p>
       <button class="btn" data-action="toggle-relay" data-id="${escapeHtml(state.relayControl?.deviceId ?? '')}" ${state.relayControl?.available ? '' : 'disabled'}>${state.relayControl?.state === 'HIGH' ? 'Definir saída LOW' : 'Definir saída HIGH'}</button>
       <p>${escapeHtml(state.relayControl?.status || 'O relé exige telemetria e estado recentes. A polaridade depende da montagem.')}</p>
-      <button class="btn secondary" disabled>Enviar temperatura por IR</button>
-      <p>Envio de temperatura por IR indisponível até identificar o protocolo do ar-condicionado.</p>
-    </section>` : ''}
+      <h2>Ar-condicionado COOLIX</h2>
+      <div class="chip-row"><button class="btn" data-action="set-ac-power" data-id="${escapeHtml(state.relayControl?.deviceId ?? '')}" data-power="true" ${state.relayControl?.irAvailable ? '' : 'disabled'}>Ligar IR</button><button class="btn ghost" data-action="set-ac-power" data-id="${escapeHtml(state.relayControl?.deviceId ?? '')}" data-power="false" ${state.relayControl?.irAvailable ? '' : 'disabled'}>Desligar IR</button></div>
+      <label class="form-field">Temperatura <input type="range" min="17" max="30" step="1" value="${state.relayControl?.acTemperature ?? 25}" data-action="ac-temperature-preview" aria-label="Temperatura desejada"></label>
+      <button class="btn secondary" data-action="set-ac-temperature-preview" data-id="${escapeHtml(state.relayControl?.deviceId ?? '')}" ${state.relayControl?.irAvailable ? '' : 'disabled'}>Enviar temperatura por IR</button>
+      <p>${escapeHtml(state.relayControl?.acStatus || 'COOLIX · 24 bits · sem repetição extra')}</p>
+    </section>${roomDoorCard(selected, true)}` : ''}
     <div class="home-quick"><a class="btn secondary" href="#ambientes">Gerenciar ambientes →</a><a class="btn ghost" href="#alertas">Alertas abertos: ${state.events.filter(item => !item.resolved && item.simulated !== live).length}</a></div>
     <div class="below-grid">
       <div>${section('Central e dispositivo')}
@@ -239,13 +319,15 @@ function physicalTestsPage() {
   const stamp = value => value == null ? 'Ainda não recebido' : dateTime(value);
   const ir = selected.ir;
   const relayReady = selected.available && !selected.pending && state.mqttAvailable && selected.deviceId === state.selectedDeviceId;
+  const irReady = selected.irAvailable && state.mode === 'esp' && state.mqttAvailable && selected.deviceId === state.selectedDeviceId;
   return `${heading}${connection}<div class="chip-row" role="group" aria-label="Dispositivo da bancada">${choices}</div>
     <p>${escapeHtml(selected.name || selected.deviceId)} · ${escapeHtml(selected.deviceId)}</p>
     <div class="settings-grid">
       <section class="card settings-card"><h2>Temperatura e umidade</h2><p>${decimal(selected.temperature)} °C · ${decimal(selected.humidity)}%</p><p>Última amostra: ${escapeHtml(stamp(selected.lastSeen))}</p></section>
       <section class="card settings-card"><h2>Sensor de presença</h2><p>${selected.presence == null ? 'Aguardando estado' : selected.presence ? 'Presença detectada' : 'Sem presença'}</p><p>Última alteração recebida: ${escapeHtml(stamp(selected.presenceAt))}</p><p>Estado recebido do sensor; não é uma nova medição a cada atualização da página.</p></section>
       <section class="card settings-card"><h2>Último sinal IR</h2>${ir ? `<dl><dt>Protocolo</dt><dd>${escapeHtml(ir.protocol)}</dd><dt>Tamanho</dt><dd>${escapeHtml(ir.bits)} bits</dd><dt>Repetição</dt><dd>${ir.repeat ? 'Sim' : 'Não'}</dd><dt>Valor / estado hexadecimal</dt><dd class="ir-code">${escapeHtml(ir.code)}</dd></dl><p>Recebido: ${escapeHtml(stamp(ir.receivedAt))}</p>` : '<p>Aguardando sinal do controle no receptor IR.</p>'}</section>
-      <section class="card settings-card"><h2>Relé</h2><p>Último nível informado: ${escapeHtml(selected.state ?? 'indisponível')}</p><p>Última confirmação: ${escapeHtml(stamp(selected.relayAt))}</p><button class="btn" data-action="toggle-relay" data-id="${escapeHtml(selected.deviceId)}" ${relayReady ? '' : 'disabled'}>${selected.pending ? 'Aguardando confirmação' : selected.state === 'HIGH' ? 'Definir saída LOW' : 'Definir saída HIGH'}</button><p role="status">${escapeHtml(selected.status || 'O comando exige estado do relé e telemetria recentes.')}</p><p>HIGH/LOW indica o nível informado pelo ESP, não o estado físico da carga. A polaridade depende da montagem.</p><button class="btn secondary" disabled>Enviar temperatura por IR</button><p>Indisponível até identificar e implementar o protocolo do ar-condicionado.</p></section>
+      <section class="card settings-card"><h2>Ar-condicionado COOLIX</h2><p>Estado do controle: ${selected.acPower ? 'ligado' : 'desligado'} · ${selected.acTemperature ?? 25} °C</p><div class="chip-row"><button class="btn" data-action="set-ac-power" data-id="${escapeHtml(selected.deviceId)}" data-power="true" ${irReady ? '' : 'disabled'}>Ligar</button><button class="btn ghost" data-action="set-ac-power" data-id="${escapeHtml(selected.deviceId)}" data-power="false" ${irReady ? '' : 'disabled'}>Desligar</button></div><div class="chip-row"><button class="btn secondary" data-action="set-ac-temperature" data-id="${escapeHtml(selected.deviceId)}" data-temperature="${Math.max(17, (selected.acTemperature ?? 25) - 1)}" ${irReady ? '' : 'disabled'}>−</button><strong>${selected.acTemperature ?? 25} °C</strong><button class="btn secondary" data-action="set-ac-temperature" data-id="${escapeHtml(selected.deviceId)}" data-temperature="${Math.min(30, (selected.acTemperature ?? 25) + 1)}" ${irReady ? '' : 'disabled'}>+</button></div><p role="status">${escapeHtml(selected.acStatus || 'Aguardando comando')}</p><p>COOLIX · 24 bits · sem repetição extra</p></section>
+      <section class="card settings-card"><h2>Relé</h2><p>Último nível informado: ${escapeHtml(selected.state ?? 'indisponível')}</p><p>Última confirmação: ${escapeHtml(stamp(selected.relayAt))}</p><button class="btn" data-action="toggle-relay" data-id="${escapeHtml(selected.deviceId)}" ${relayReady ? '' : 'disabled'}>${selected.pending ? 'Aguardando confirmação' : selected.state === 'HIGH' ? 'Definir saída LOW' : 'Definir saída HIGH'}</button><p role="status">${escapeHtml(selected.status || 'O comando exige estado do relé e telemetria recentes.')}</p><p>HIGH/LOW indica o nível informado pelo ESP, não o estado físico da carga. A polaridade depende da montagem.</p></section>
     </div>`;
 }
 function historyPage() {
@@ -305,15 +387,19 @@ function rangeRow(key, label, min, max, unit) {
 }
 function environmentsPage() {
   const devices = [...(state.devices || [])].sort((a, b) => Number(!!b.favorite) - Number(!!a.favorite) || a.name.localeCompare(b.name));
+  const canManageEnvironments = backend === 'preview' || !state.role || state.role === 'admin';
   return `${pageHead('ESP32 / ESPAÇOS', 'Ambientes', state.mode === 'demo' ? 'Cinco ambientes fictícios · ajuste leituras e limites' : 'Um ESP32 por espaço · personalize limites e fixe favoritos',
-    backend === 'android' && state.mode === 'esp' ? '<button class="btn" data-action="add-environment">+ Adicionar</button>' : '')}
-    ${state.mode === 'demo' ? `<section class="card settings-card"><h2>Leitura fictícia</h2><form id="demo-reading-form"><label class="form-field">Ambiente<select name="id">${devices.map(device => `<option value="${device.id}" ${device.id === state.selectedDeviceId ? 'selected' : ''}>${escapeHtml(device.name)}</option>`).join('')}</select></label><div class="environment-ranges">${[['temperature', 'Temperatura °C'], ['humidity', 'Umidade %'], ['voltage', 'Tensão V']].map(([key, label]) => `<label class="form-field">${label}<input type="number" name="${key}" step="any" required value="${state.samples[0]?.[key] ?? ''}"></label>`).join('')}</div><button class="btn" type="submit">Aplicar leitura</button></form><p>Violações e normalizações enviam alertas reais identificados como SIMULADO conforme os destinos e canais configurados.</p></section>` : ''}
+    backend === 'android' && state.mode === 'esp' && (!state.role || state.role === 'admin') ? '<button class="btn" data-action="add-environment">+ Adicionar</button>' : '')}
+    ${state.mode === 'demo' && canManageEnvironments ? `<section class="card settings-card"><h2>Leitura fictícia</h2><form id="demo-reading-form"><label class="form-field">Ambiente<select name="id">${devices.map(device => `<option value="${device.id}" ${device.id === state.selectedDeviceId ? 'selected' : ''}>${escapeHtml(device.name)}</option>`).join('')}</select></label><div class="environment-ranges">${[['temperature', 'Temperatura °C'], ['humidity', 'Umidade %'], ['voltage', 'Tensão V']].map(([key, label]) => `<label class="form-field">${label}<input type="number" name="${key}" step="any" required value="${state.samples[0]?.[key] ?? ''}"></label>`).join('')}</div><button class="btn" type="submit">Aplicar leitura</button></form><p>Violações e normalizações enviam alertas reais identificados como SIMULADO conforme os destinos e canais configurados.</p></section>` : ''}
     <div class="environment-list">${devices.map(device => `<article class="card environment-card">
       <span class="environment-avatar" aria-hidden="true">${environmentIcons[device.icon] || '❄️'}</span>
       <div class="environment-copy"><strong>${escapeHtml(device.name)}</strong><small>${escapeHtml(device.id)} · ${state.mode === 'demo' ? 'demonstração' : device.online ? 'online' : 'aguardando ESP'}</small>
-        <small>${decimal(device.limits.temperatureMin)}–${decimal(device.limits.temperatureMax)} °C · ${decimal(device.limits.humidityMin)}–${decimal(device.limits.humidityMax)}% · ${decimal(device.limits.voltageMin)}–${decimal(device.limits.voltageMax)} V</small></div>
-      <div class="environment-actions"><button class="btn ghost small ${device.favorite ? 'is-favorite' : ''}" data-action="favorite-environment" data-id="${escapeHtml(device.id)}" aria-pressed="${!!device.favorite}" aria-label="${device.favorite ? 'Desafixar' : 'Fixar'} ${escapeHtml(device.name)} no início">★</button>
-      <button class="btn ghost small" data-action="edit-environment" data-id="${escapeHtml(device.id)}">Editar</button></div></article>`).join('') || '<section class="card empty">Nenhum ambiente cadastrado. O ESP32 também aparece aqui após a primeira leitura.</section>'}</div>`;
+        <small>${decimal(device.limits.temperatureMin)}–${decimal(device.limits.temperatureMax)} °C · ${decimal(device.limits.humidityMin)}–${decimal(device.limits.humidityMax)}% · ${decimal(device.limits.voltageMin)}–${decimal(device.limits.voltageMax)} V</small>
+        ${state.role === 'student' ? '' : `<small>Porta ${device.doorType === 'other' ? 'não elétrica' : 'elétrica'} · responsável: ${escapeHtml(device.guardName || 'não atribuído')}${state.role === 'admin' && device.guardPhone ? ` · WhatsApp ${escapeHtml(device.guardPhone)}` : ''}</small>
+        <small>Último estado: ${device.doorState === 'open' ? 'aberta' : 'fechada'}${device.doorStateAt ? ` · ${dateTime(device.doorStateAt)}` : ' · estado inicial registrado'}</small>`}
+        ${doorAccessLogMarkup(device.id)}</div>
+      <div class="environment-actions">${canManageEnvironments ? `<button class="btn ghost small ${device.favorite ? 'is-favorite' : ''}" data-action="favorite-environment" data-id="${escapeHtml(device.id)}" aria-pressed="${!!device.favorite}" aria-label="${device.favorite ? 'Desafixar' : 'Fixar'} ${escapeHtml(device.name)} no início">★</button>
+      <button class="btn ghost small" data-action="edit-environment" data-id="${escapeHtml(device.id)}">Editar</button>${device.isTestPoint ? '<span class="tag">PONTO DE TESTES PROTEGIDO</span>' : `<button class="btn ghost small" data-action="remove-environment" data-id="${escapeHtml(device.id)}">Remover</button>`}` : ''}</div></article>`).join('') || '<section class="card empty">Nenhum ambiente cadastrado. O ESP32 também aparece aqui após a primeira leitura.</section>'}</div>`;
 }
 function settingsPage() {
   const config = state.settings || {};
@@ -361,6 +447,13 @@ function updateContent(markup, savedFormId = null) {
 }
 for (const eventName of ['input', 'change']) {
   document.addEventListener(eventName, event => {
+    if (event.target.dataset.action === 'ac-temperature-preview') {
+      acPreviewTemperature = Number(event.target.value);
+      const label = event.target.closest('.form-field');
+      const output = label?.querySelector('output');
+      if (output) output.value = `${acPreviewTemperature} °C`;
+      else if (label) label.firstChild.textContent = `Temperatura ${acPreviewTemperature} °C `;
+    }
     const form = event.target.form;
     if (form && content.contains(form)) form.dataset.dirty = 'true';
   });
@@ -370,8 +463,9 @@ function render(savedFormId = null) {
   document.querySelector('#logout-button').hidden = backend !== 'android';
   if (backend === 'loading' || backend === 'error' || backend === 'locked') return;
   const page = currentPage();
-  document.querySelector('#side-nav').innerHTML = Object.keys(pages).map(p => navItem(p)).join('');
-  document.querySelector('#bottom-nav').innerHTML = mainPages.map(p => navItem(p, true)).join('');
+  const allowed = allowedPages();
+  document.querySelector('#side-nav').innerHTML = allowed.map(p => navItem(p)).join('');
+  document.querySelector('#bottom-nav').innerHTML = allowed.filter(p => mainPages.includes(p)).map(p => navItem(p, true)).join('');
   document.querySelector('#page-heading').textContent = pages[page][0];
   document.querySelector('#header-date').textContent = new Intl.DateTimeFormat('pt-BR', { weekday: 'long', day: 'numeric', month: 'long' }).format(new Date());
   document.title = `${pages[page][0]} · Winterhold`;
@@ -435,10 +529,14 @@ function renderDialog() {
     const limits = current?.limits || { temperatureMin: 18, temperatureMax: 26,
       humidityMin: 30, humidityMax: 70, voltageMin: 198, voltageMax: 242 };
     const numberField = (label, key, min, max) => `<label class="form-field">${label}<input type="number" name="${key}" min="${min}" max="${max}" step="any" required value="${limits[key]}"></label>`;
+    const staffOptions = (state.staffUsers || []).map(user =>
+      `<option value="${escapeHtml(user.id)}" ${current?.guardStaffId === user.id ? 'selected' : ''}>${escapeHtml(user.name)} · ${escapeHtml(user.phone)}</option>`).join('');
     dialogFrame(current ? 'Editar ambiente' : 'Novo ambiente', `<form id="environment-form" autocomplete="off">
       <label class="form-field">DEVICE_ID do firmware<input name="id" pattern="[A-Za-z0-9_-]{1,40}" maxlength="40" required value="${escapeHtml(current?.id || '')}" ${current ? 'readonly' : ''}></label>
       <label class="form-field">Nome do ambiente<input name="name" maxlength="60" required value="${escapeHtml(current?.name || '')}" placeholder="Ex.: Laboratório 02"></label>
       <label class="form-field">Ícone<select name="icon">${Object.entries(environmentIcons).map(([key, symbol]) => `<option value="${key}" ${current?.icon === key ? 'selected' : ''}>${symbol} ${key}</option>`).join('')}</select></label>
+      <label class="form-field">Tipo de porta<select name="doorType" required><option value="electric" ${current?.doorType !== 'other' ? 'selected' : ''}>Elétrica (relé do ESP)</option><option value="other" ${current?.doorType === 'other' ? 'selected' : ''}>Não elétrica (WhatsApp)</option></select></label>
+      <label class="form-field">Porteiro/guardinha responsável (contato WhatsApp)<select name="guardStaffId" required><option value="">Selecione um usuário staff ativo</option>${staffOptions}</select></label>
       <div class="environment-ranges"><strong>Temperatura (°C)</strong>${numberField('Mínimo', 'temperatureMin', -40, 85)}${numberField('Máximo', 'temperatureMax', -40, 85)}
       <strong>Umidade (%)</strong>${numberField('Mínimo', 'humidityMin', 0, 100)}${numberField('Máximo', 'humidityMax', 0, 100)}
       <strong>Tensão (V)</strong>${numberField('Mínimo', 'voltageMin', 0, 300)}${numberField('Máximo', 'voltageMax', 0, 300)}</div>
@@ -498,6 +596,16 @@ document.addEventListener('click', async e => {
     if (device) await sendAction({ type: 'favoriteEnvironment', id: device.id, value: !device.favorite }, () => { device.favorite = !device.favorite; });
     return;
   }
+  if (action === 'remove-environment') {
+    const device = state.devices?.find(item => item.id === target.dataset.id);
+    if (!device || device.isTestPoint) return;
+    if (!window.confirm(`Remover o ponto "${device.name}"?`)) return;
+    if (await sendAction({ type: 'removeEnvironment', id: device.id }, () => {
+      state.devices = state.devices.filter(item => item.id !== device.id);
+      if (state.selectedDeviceId === device.id) state.selectedDeviceId = state.devices[0]?.id || null;
+    })) render();
+    return;
+  }
   if (action === 'edit-environment') { openDialog('environment', target.dataset.id); return; }
   if (action === 'save-environment') {
     const form = dialogRoot.querySelector('#environment-form');
@@ -510,7 +618,8 @@ document.addEventListener('click', async e => {
       error.textContent = 'O mínimo deve ser menor que o máximo em cada variável.';
       return;
     }
-    const environment = { id: String(values.get('id')), name: String(values.get('name')).trim(), icon: String(values.get('icon')), limits };
+    const environment = { id: String(values.get('id')), name: String(values.get('name')).trim(), icon: String(values.get('icon')), limits,
+      doorType: String(values.get('doorType')), guardStaffId: String(values.get('guardStaffId')) };
     if (await sendAction({ type: 'saveEnvironment', environment }, () => {})) { closeDialog(); render(); }
     else error.textContent = 'Não foi possível salvar. Confira os campos e a conexão com o APK.';
     return;
@@ -518,6 +627,42 @@ document.addEventListener('click', async e => {
   if (action === 'metric') { metric = target.dataset.metric; render(); return; }
   if (action === 'toggle-relay') {
     if (backend === 'android' && state.mode === 'esp' && state.relayControl?.available && target.dataset.id === state.selectedDeviceId) await sendAction({ type: 'toggleRelay', id: target.dataset.id }, () => {});
+    return;
+  }
+  if (action === 'open-door') {
+    if (backend === 'android' && state.mode === 'esp') {
+      await sendAction({ type: 'openDoor', id: target.dataset.id }, () => {});
+    }
+    return;
+  }
+  if (action === 'close-door') {
+    if (backend === 'android' && state.mode === 'esp') {
+      await sendAction({ type: 'closeDoor', id: target.dataset.id }, () => {});
+    }
+    return;
+  }
+  if (action === 'remove-ac-schedule') {
+    await sendAction({ type: 'removeAcSchedule', scheduleId: target.dataset.id }, () => {});
+    return;
+  }
+  if (action === 'set-ac-power') {
+    if (backend === 'android' && state.mode === 'esp') {
+      await sendAction({ type: 'setAcPower', id: target.dataset.id, power: target.dataset.power === 'true' }, () => {});
+    }
+    return;
+  }
+  if (action === 'set-ac-temperature') {
+    if (backend === 'android' && state.mode === 'esp') {
+      await sendAction({ type: 'setAcTemperature', id: target.dataset.id, temperature: Number(target.dataset.temperature) }, () => {});
+    }
+    return;
+  }
+  if (action === 'set-ac-temperature-preview') {
+    if (backend === 'android' && state.mode === 'esp') {
+      const slider = content.querySelector('[data-action="ac-temperature-preview"]');
+      if (slider) acPreviewTemperature = Number(slider.value);
+      await sendAction({ type: 'setAcTemperature', id: target.dataset.id, temperature: acPreviewTemperature }, () => {});
+    }
     return;
   }
   if (action === 'selected-device') {
@@ -635,6 +780,26 @@ document.addEventListener('submit', async event => {
       () => setDemoReading(state, id, temperature, humidity, voltage), event.target.id)) {
       await sendAction({ type: 'selectedDevice', value: id }, () => selectDemoDevice(state, id));
     }
+  }
+  if (event.target.id === 'schedule-form') {
+    event.preventDefault();
+    const form = event.target;
+    const fields = new FormData(form);
+    const days = fields.getAll('days').map(Number);
+    if (!days.length) {
+      state.scheduleStatus = 'Selecione ao menos um dia da semana.';
+      render(form.id);
+      return;
+    }
+    const scheduleId = globalThis.crypto?.randomUUID?.() || `schedule-${Date.now()}`;
+    await sendAction({
+      type: 'saveAcSchedule',
+      id: String(fields.get('id')),
+      scheduleId,
+      days,
+      start: String(fields.get('start')),
+      end: String(fields.get('end'))
+    }, () => {}, form.id);
   }
   if (event.target.id === 'delivery-form') {
     event.preventDefault();

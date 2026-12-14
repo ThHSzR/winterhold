@@ -111,6 +111,23 @@ internal class AlertDelivery(private val context: Context) {
         knownEvents.add(event.id)
         deliver(store, event, true)
     }
+    fun requestRoomOpening(phone: String, roomName: String, onComplete: (Result<Unit>) -> Unit) {
+        requestRoomAction(phone, "Pedido de abertura da sala $roomName. Confirme com a pessoa solicitante.",
+            onComplete)
+    }
+    fun requestRoomClosing(phone: String, roomName: String, onComplete: (Result<Unit>) -> Unit) {
+        requestRoomAction(phone, "Pedido de fechamento da sala $roomName. Confirme com a pessoa solicitante.",
+            onComplete)
+    }
+    private fun requestRoomAction(phone: String, message: String, onComplete: (Result<Unit>) -> Unit) {
+        require(phone.matches(Regex("\\+[1-9][0-9]{7,14}"))) { "Telefone do staff inválido" }
+        executor.execute {
+            val result = runCatching {
+                whatsapp(phone, message, "door:${java.util.UUID.randomUUID()}")
+            }
+            onComplete(result)
+        }
+    }
     private fun deliver(store: DemoStore, event: AlertEvent, test: Boolean) {
             val marker = if (test) "[TESTE SIMULADO] " else if (event.simulated) "[SIMULADO] " else ""
             val noticeId = "notice:${event.id}"

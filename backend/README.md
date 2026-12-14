@@ -17,7 +17,7 @@ O firmware suporta os tópicos:
 | `winterhold/<id>/rele/estado` | ESP → assinantes | Texto `HIGH` ou `LOW`, publicado após receber o comando. |
 | `winterhold/<id>/ir/enviar` | cliente → ESP | JSON `{"protocol":"NEC","bits":32,"value":"0x20DF10EF","repeat":0}`; para estado de ar-condicionado use `{"protocol":"PROTOCOLO","state":"HEX_BYTES"}`. |
 
-O controle do relé está disponível na tela Testes do APK e no painel web em modo real. A interface mostra os níveis elétricos HIGH e LOW; a polaridade e o estado físico da carga dependem da montagem. O botão fica bloqueado sem estado e telemetria recentes ou enquanto aguarda confirmação. O controle de temperatura IR continua desabilitado até identificar o protocolo do equipamento.
+O controle do relé está disponível na tela principal, em Ambientes e na tela Testes do APK e no painel web em modo real. A interface mostra os níveis elétricos HIGH e LOW; a polaridade e o estado físico da carga dependem da montagem. O botão fica bloqueado sem estado e telemetria recentes ou enquanto aguarda confirmação. Os controles COOLIX permitem ligar, desligar e ajustar temperatura de 17 a 30 °C em 24 bits sem repetição extra.
 
 O broker aceita conexões MQTT 3.1.1 com usuário `winterhold` e a chave do APK. Use um cliente MQTT na mesma rede para publicar os comandos ou assinar os tópicos de presença e IR. O tráfego MQTT é TCP sem TLS; mantenha-o em uma rede confiável.
 

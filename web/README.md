@@ -4,7 +4,7 @@
 
 A página `#testes` oferece na web o diagnóstico dos novos componentes do APK: temperatura/umidade, presença com horário da última alteração, sinal IR decodificado com horário de recepção e estado/controle do relé. Lista também IDs recebidos por PIR/IR antes de existirem amostras válidas. Não utiliza dados demo como estado físico. Selecionar um ambiente cadastrado muda o foco compartilhado; IDs ainda sem cadastro são apenas consultados.
 
-O comando de relé depende das verificações da central: modo real, ambiente selecionado, telemetria/estado recentes, MQTT disponível e ausência de comando aguardando confirmação. A confirmação mostra HIGH/LOW informado pelo ESP; não comprova o estado da carga. A emissão de temperatura por IR permanece bloqueada até implementar o protocolo do equipamento. Nenhum comando é enviado ao simplesmente abrir ou atualizar a página.
+O comando de relé depende das verificações da central: modo real, ambiente selecionado, telemetria/estado recentes, MQTT disponível e ausência de comando aguardando confirmação. A confirmação mostra HIGH/LOW informado pelo ESP; não comprova o estado da carga. Os controles COOLIX permitem ligar, desligar e ajustar temperatura de 17 a 30 °C em 24 bits sem repetição extra. Nenhum comando é enviado ao simplesmente abrir ou atualizar a página.
 
 A página `https://IP_DO_CELULAR:8792/` é servida pelo APK, com os mesmos ambientes, destinatários, canais, SMTP, WhatsApp, MQTT e demo. A gestão de usuários, senhas e sessões existe somente no telefone.
 

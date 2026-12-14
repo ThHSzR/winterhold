@@ -26,6 +26,7 @@ import java.nio.charset.StandardCharsets
 import java.security.SecureRandom
 import java.util.Collections
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -49,6 +50,27 @@ object DemoCentral {
         private set
     private var relayCommandSequence = 0
     private var expectedRelayState: Pair<String, String>? = null
+    private val activeAcSchedules = mutableSetOf<String>()
+    private val acPresenceGuard = AcPresenceGuard()
+    private var localLoginToken: String? = null
+    var currentUserId by mutableStateOf("")
+        private set
+    var currentUserRole by mutableStateOf("")
+        private set
+    var currentUserName by mutableStateOf("")
+        private set
+    var currentLoginError by mutableStateOf("")
+        private set
+    var testAcPower by mutableStateOf(false)
+        private set
+    var testAcTemperature by mutableStateOf(25)
+        private set
+    var testAcStatus by mutableStateOf("Ar-condicionado aguardando comando")
+        private set
+    var doorStatus by mutableStateOf("")
+        private set
+    var scheduleStatus by mutableStateOf("")
+        private set
     var mqttStatus by mutableStateOf("MQTT aguardando inicialização")
         private set
     var mqttSecret by mutableStateOf("")
@@ -80,11 +102,295 @@ object DemoCentral {
         override fun run() {
             store.advance()
             store.heartbeat()
+            runAcSchedules()
             delivery?.dispatch(store, store.events)
             refreshUrls()
             save()
             main.postDelayed(this, 5_000)
         }
+    }
+
+    fun loginLocal(username: String, password: String): Boolean {
+        val (code, token) = webUsers?.login(username, password, "android-app") ?: (503 to null)
+        if (code != 200 || token == null) {
+            currentLoginError = "Usuário ou senha inválidos."
+            return false
+        }
+        localLoginToken = token
+        currentUserId = webUsers?.userForSession(token)?.id.orEmpty()
+        currentUserRole = webUsers?.roleForSession(token).orEmpty()
+        currentUserName = webUsers?.userForSession(token)?.name.orEmpty()
+        currentLoginError = ""
+        return true
+    }
+
+    fun logoutLocal() {
+        localLoginToken?.let { webUsers?.logout(it) }
+        localLoginToken = null
+        currentUserId = ""
+        currentUserRole = ""
+        currentUserName = ""
+    }
+
+    fun can(role: String, capability: String): Boolean = when (role) {
+        "admin" -> true
+        "student" -> capability == "air"
+        "professor" -> capability in setOf("air", "schedule", "door")
+        "staff" -> capability in setOf("air", "door")
+        else -> false
+    }
+
+    fun openRoomDoor(
+        deviceId: String,
+        role: String,
+        actorId: String = currentUserId,
+        actorName: String = currentUserName
+    ) {
+        require(can(role, "door")) { "Seu perfil não pode abrir salas" }
+        require(store.liveMode) { "Abertura de sala disponível somente em modo real" }
+        val room = store.environments[deviceId] ?: throw IllegalArgumentException("Sala desconhecida")
+        if (room.doorType == "electric") {
+            val logId = addDoorAccessLog(room, role, actorId, actorName, "open", "electric",
+                "pending", "Comando de abertura elétrica em andamento.")
+            try {
+                val broker = mqtt ?: throw IllegalArgumentException("MQTT indisponível")
+                require(mqttStatus.startsWith("Recebendo")) { "MQTT indisponível" }
+                val topic = "winterhold/$deviceId/rele/set"
+                require(broker.publish(topic, "HIGH".toByteArray()) > 0) { "ESP não está inscrito em $topic" }
+                require(recordRoomDoorState(deviceId, "open")) { "Sala desconhecida" }
+                doorStatus = "Comando enviado; estado estimado como aberta para ${room.name}"
+                updateDoorAccessLog(logId, "pending", "Comando HIGH enviado; aguardando o fim do pulso elétrico.")
+                main.postDelayed({
+                    val activeBroker = mqtt
+                    if (activeBroker == null) {
+                        val detail = "Comando HIGH enviado, mas não foi possível enviar LOW: MQTT indisponível"
+                        doorStatus = "Falha ao enviar LOW para ${room.name}: MQTT indisponível"
+                        updateDoorAccessLog(logId, "failed", detail)
+                    } else {
+                        try {
+                            if (activeBroker.publish(topic, "LOW".toByteArray()) == 0) {
+                                val detail = "Comando HIGH enviado, mas o ESP não recebeu LOW para encerrar o pulso."
+                                doorStatus = "Falha ao enviar LOW para ${room.name}: ESP não está inscrito"
+                                updateDoorAccessLog(logId, "failed", detail)
+                            } else {
+                                updateDoorAccessLog(logId, "completed",
+                                    "Pulso HIGH/LOW enviado; estado estimado como aberta.")
+                            }
+                        } catch (error: IllegalArgumentException) {
+                            doorStatus = "Falha ao enviar LOW para ${room.name}: ${error.message}"
+                            updateDoorAccessLog(logId, "failed",
+                                "Comando HIGH enviado, mas falhou ao encerrar o pulso: ${error.message ?: "erro MQTT"}.")
+                        }
+                    }
+                }, 1_000)
+            } catch (error: IllegalArgumentException) {
+                updateDoorAccessLog(logId, "failed", error.message ?: "Falha ao enviar comando de abertura.")
+                throw error
+            }
+        } else {
+            val logId = addDoorAccessLog(room, role, actorId, actorName, "open", "whatsapp",
+                "pending", "Solicitação de abertura ao staff.")
+            try {
+                val guard = webUsers?.users?.firstOrNull {
+                    it.id == room.guardStaffId && it.role == "staff" && it.active
+                } ?: throw IllegalArgumentException("Guarda staff da sala não está disponível")
+                val phone = guard.phone.takeIf { it.isNotBlank() }
+                    ?: throw IllegalArgumentException("Cadastre telefone no usuário staff atribuído à sala")
+                val notifier = delivery ?: throw IllegalArgumentException("Central de WhatsApp indisponível")
+                doorStatus = "Enviando solicitação ao guarda ${guard.name}"
+                notifier.requestRoomOpening(phone, room.name) { result ->
+                    main.post {
+                        result.fold(
+                            {
+                                if (recordRoomDoorState(deviceId, "open")) {
+                                    updateDoorAccessLog(logId, "completed",
+                                        "Solicitação de abertura enviada ao staff ${guard.name}; estado estimado como aberta.")
+                                    doorStatus = "Pedido enviado ao guarda ${guard.name}; estado estimado como aberta"
+                                } else {
+                                    updateDoorAccessLog(logId, "failed", "A sala foi removida antes da confirmação do envio.")
+                                    doorStatus = "Pedido enviado ao guarda ${guard.name}, mas a sala foi removida"
+                                }
+                            },
+                            {
+                                val message = it.message ?: "WhatsApp indisponível"
+                                updateDoorAccessLog(logId, "failed", "Falha ao avisar o staff: $message")
+                                doorStatus = "Falha ao avisar o guarda: $message"
+                            }
+                        )
+                    }
+                }
+            } catch (error: IllegalArgumentException) {
+                updateDoorAccessLog(logId, "failed", error.message ?: "Falha ao solicitar abertura.")
+                throw error
+            } catch (error: java.util.concurrent.RejectedExecutionException) {
+                updateDoorAccessLog(logId, "failed", "Central de mensagens indisponível: ${error.message ?: "fila encerrada"}.")
+                throw IllegalArgumentException("Central de mensagens indisponível", error)
+            }
+        }
+    }
+
+    fun closeRoomDoor(
+        deviceId: String,
+        role: String,
+        actorId: String = currentUserId,
+        actorName: String = currentUserName
+    ) {
+        require(can(role, "door")) { "Seu perfil não pode fechar salas" }
+        require(store.liveMode) { "Ação disponível somente em modo real" }
+        val room = store.environments[deviceId] ?: throw IllegalArgumentException("Sala desconhecida")
+        if (room.doorType == "electric") {
+            if (role != "staff" && role != "admin") {
+                val message = "Somente staff pode registrar o fechamento da porta elétrica"
+                addDoorAccessLog(room, role, actorId, actorName, "close", "electric",
+                    "denied", message)
+                throw IllegalArgumentException(message)
+            }
+            val logId = addDoorAccessLog(room, role, actorId, actorName, "close", "electric",
+                "pending", "Registro do fechamento físico em andamento; nenhum comando de relé será enviado.")
+            try {
+                require(recordRoomDoorState(deviceId, "closed")) { "Sala desconhecida" }
+                updateDoorAccessLog(logId, "completed",
+                    "Fechamento físico registrado; nenhum comando de relé foi enviado.")
+                doorStatus = if (role == "staff") {
+                    "Fechamento físico registrado pelo staff"
+                } else {
+                    "Fechamento registrado pelo admin"
+                }
+            } catch (error: IllegalArgumentException) {
+                updateDoorAccessLog(logId, "failed", error.message ?: "Falha ao registrar fechamento.")
+                throw error
+            }
+            return
+        }
+
+        val logId = addDoorAccessLog(room, role, actorId, actorName, "close", "whatsapp",
+            "pending", "Solicitação de fechamento ao staff.")
+        try {
+            val guard = webUsers?.users?.firstOrNull {
+                it.id == room.guardStaffId && it.role == "staff" && it.active
+            } ?: throw IllegalArgumentException("Guarda staff da sala não está disponível")
+            val phone = guard.phone.takeIf { it.isNotBlank() }
+                ?: throw IllegalArgumentException("Cadastre telefone no usuário staff atribuído à sala")
+            val notifier = delivery ?: throw IllegalArgumentException("Central de WhatsApp indisponível")
+            doorStatus = "Enviando solicitação de fechamento ao guarda ${guard.name}"
+            notifier.requestRoomClosing(phone, room.name) { result ->
+                main.post {
+                    result.fold(
+                        {
+                            if (recordRoomDoorState(deviceId, "closed")) {
+                                updateDoorAccessLog(logId, "completed",
+                                    "Solicitação de fechamento enviada ao staff ${guard.name}; estado estimado como fechada.")
+                                doorStatus = "Pedido de fechamento enviado ao guarda ${guard.name}; estado estimado como fechada"
+                            } else {
+                                updateDoorAccessLog(logId, "failed", "A sala foi removida antes da confirmação do envio.")
+                                doorStatus = "Pedido enviado ao guarda ${guard.name}, mas a sala foi removida"
+                            }
+                        },
+                        {
+                            val message = it.message ?: "WhatsApp indisponível"
+                            updateDoorAccessLog(logId, "failed", "Falha ao pedir fechamento ao staff: $message")
+                            doorStatus = "Falha ao pedir fechamento ao guarda: $message"
+                        }
+                    )
+                }
+            }
+        } catch (error: IllegalArgumentException) {
+            updateDoorAccessLog(logId, "failed", error.message ?: "Falha ao solicitar fechamento.")
+            throw error
+        } catch (error: java.util.concurrent.RejectedExecutionException) {
+            updateDoorAccessLog(logId, "failed", "Central de mensagens indisponível: ${error.message ?: "fila encerrada"}.")
+            throw IllegalArgumentException("Central de mensagens indisponível", error)
+        }
+    }
+
+    private fun addDoorAccessLog(
+        room: EnvironmentProfile,
+        role: String,
+        actorId: String,
+        actorName: String,
+        action: String,
+        method: String,
+        status: String,
+        detail: String
+    ): String {
+        val entry = DoorAccessLogEntry(
+            deviceId = room.deviceId,
+            roomName = room.name,
+            time = System.currentTimeMillis(),
+            actorId = actorId,
+            actorName = actorName,
+            actorRole = role,
+            action = action,
+            method = method,
+            status = status,
+            detail = detail.take(240)
+        )
+        store.addDoorAccessLog(entry)
+        save()
+        return entry.id
+    }
+
+    private fun updateDoorAccessLog(id: String, status: String, detail: String) {
+        store.updateDoorAccessLog(id, status, detail.take(240))
+        save()
+    }
+
+    private fun recordRoomDoorState(deviceId: String, state: String): Boolean {
+        val room = store.environments[deviceId] ?: return false
+        store.saveEnvironment(room.copy(doorState = state, doorStateAt = System.currentTimeMillis()))
+        save()
+        return true
+    }
+
+    fun saveSchedule(schedule: AcSchedule, role: String) {
+        require(can(role, "schedule")) { "Seu perfil não pode agendar o ar-condicionado" }
+        store.saveSchedule(schedule)
+    }
+
+    fun removeSchedule(id: String, role: String) {
+        require(can(role, "schedule")) { "Seu perfil não pode remover horários" }
+        val schedule = store.acSchedules.firstOrNull { it.id == id }
+            ?: throw IllegalArgumentException("Horário desconhecido")
+        if (id in activeAcSchedules) {
+            val anotherActiveScheduleForRoom = store.acSchedules.any {
+                it.id != id && it.id in activeAcSchedules && it.deviceId == schedule.deviceId
+            }
+            if (!anotherActiveScheduleForRoom) sendTestAc(schedule.deviceId, false)
+            activeAcSchedules.remove(id)
+        }
+        store.removeSchedule(id)
+    }
+
+    private fun runAcSchedules() {
+        if (!store.liveMode || !mqttStatus.startsWith("Recebendo")) return
+        val calendar = java.util.Calendar.getInstance()
+        val weekday = (calendar.get(java.util.Calendar.DAY_OF_WEEK) + 5) % 7 + 1
+        val minute = calendar.get(java.util.Calendar.HOUR_OF_DAY) * 60 +
+            calendar.get(java.util.Calendar.MINUTE)
+        val activeSchedules = store.activeSchedulesAt(weekday, minute)
+        val activeNow = activeSchedules.map { it.id }.toSet()
+        val previouslyActiveRooms = store.acSchedules.filter { it.id in activeAcSchedules }
+            .map { it.deviceId }.toSet()
+        val activeRooms = activeSchedules.map { it.deviceId }.toSet()
+        (activeRooms - previouslyActiveRooms).forEach { deviceId ->
+            val schedule = activeSchedules.first { it.deviceId == deviceId }
+            sendTestAc(deviceId, true, testAcTemperature)
+            scheduleStatus = "$deviceId: ar ligado às ${schedule.start}"
+        }
+        (previouslyActiveRooms - activeRooms).forEach { deviceId ->
+            val schedule = store.acSchedules.firstOrNull {
+                it.id in activeAcSchedules && it.deviceId == deviceId
+            }
+            sendTestAc(deviceId, false)
+            if (schedule != null) scheduleStatus = "$deviceId: ar desligado às ${schedule.end}"
+        }
+        activeAcSchedules.clear()
+        activeAcSchedules.addAll(activeNow)
+        acPresenceGuard.updateActiveRooms(activeRooms, System.currentTimeMillis(), testPresence.toMap())
+            .forEach { deviceId ->
+                sendTestAc(deviceId, false)
+                scheduleStatus = "$deviceId: sem movimento por 5 minutos; ar desligado"
+            }
     }
 
     fun prepare(context: Context) {
@@ -132,6 +438,69 @@ object DemoCentral {
             (relayStateRequiredAfter[deviceId]?.let { relayAt >= it } ?: true) &&
             now - relayAt in 0..15_000L &&
             now - telemetryAt in 0..15_000L
+    }
+
+    fun canSendTestIr(deviceId: String): Boolean =
+        mqttStatus.startsWith("Recebendo") &&
+            store.liveMode &&
+            deviceId.matches(Regex("[A-Za-z0-9_-]{1,40}"))
+
+    fun sendTestAc(deviceId: String, power: Boolean?, temperature: Int? = null) {
+        require(deviceId.matches(Regex("[A-Za-z0-9_-]{1,40}")))
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            main.post { sendTestAc(deviceId, power, temperature) }
+            return
+        }
+        val broker = mqtt
+        if (broker == null || !mqttStatus.startsWith("Recebendo")) {
+            testAcStatus = "MQTT indisponível; inicie a central para enviar IR."
+            return
+        }
+        if (!store.liveMode) {
+            testAcStatus = "Comando IR bloqueado no modo demonstração."
+            return
+        }
+
+        val raw = when {
+            power == false -> 0xB27BE0
+            temperature != null -> {
+                require(temperature in 17..30) { "Temperatura COOLIX deve estar entre 17 e 30 °C" }
+                val tempCodes = intArrayOf(0, 1, 3, 2, 6, 7, 5, 4, 12, 13, 9, 8, 10, 11)
+                val code = tempCodes[temperature - 17]
+                testAcTemperature = temperature
+                testAcPower = true
+                0xB21F00 or (code shl 4) or 0x08
+            }
+            power == true -> {
+                val code = intArrayOf(0, 1, 3, 2, 6, 7, 5, 4, 12, 13, 9, 8, 10, 11)[testAcTemperature - 17]
+                testAcPower = true
+                0xB21F00 or (code shl 4) or 0x08
+            }
+            else -> return
+        }
+
+        if (power == false) testAcPower = false
+        val command = JSONObject()
+            .put("protocol", "COOLIX")
+            .put("bits", 24)
+            .put("value", "0x%06X".format(raw))
+            .put("repeat", 0)
+        mqttCommandExecutor.execute {
+            val result = runCatching {
+                val topic = "winterhold/$deviceId/ir/enviar"
+                val clients = broker.publish(topic, command.toString().toByteArray(Charsets.UTF_8))
+                require(clients > 0) { "Nenhum ESP inscrito em $topic" }
+            }
+            main.post {
+                result.fold(
+                    {
+                        testAcStatus = if (power == false) "Comando COOLIX enviado: desligar"
+                        else "Comando COOLIX enviado: ligar $testAcTemperature °C"
+                    },
+                    { testAcStatus = "Falha ao enviar IR: ${it.message ?: "erro MQTT"}" }
+                )
+            }
+        }
     }
 
     fun toggleTestRelay(deviceId: String) {
@@ -241,7 +610,10 @@ object DemoCentral {
             mqtt = MqttIngress(mqttSecret, { reading ->
                 main.post { runCatching { store.ingest(reading); delivery?.dispatch(store, store.events); save() } }
             }, onPresence = { deviceId, detected, receivedAt ->
-                main.post { testPresence[deviceId] = detected to receivedAt }
+                main.post {
+                    testPresence[deviceId] = detected to receivedAt
+                    acPresenceGuard.observePresence(deviceId, detected, receivedAt)
+                }
             }, onIrSignal = { signal ->
                 main.post { testIrSignals[signal.deviceId] = signal }
             }, onRelayState = { deviceId, state, receivedAt ->
@@ -367,6 +739,8 @@ internal class DemoHttpServer(
                 }
                 if (DemoCentral.webUsers?.acceptsSession(token) != true)
                     return respond(socket, 401, "application/json", "{\"error\":\"Entre com usuário e senha\"}".toByteArray())
+                if (route == "/api/v1/bridge" && DemoCentral.webUsers?.roleForSession(token) != "admin")
+                    return respond(socket, 403, "application/json", "{\"error\":\"Ação exclusiva do admin\"}".toByteArray())
                 if (route == "/api/v1/logout" && method == "POST") {
                     DemoCentral.webUsers?.logout(token)
                     return respond(socket, 200, "application/json", "{}".toByteArray(), extra =
@@ -399,10 +773,14 @@ internal class DemoHttpServer(
                         } finally { connection.disconnect() }
                     }
                     val json = when {
-                        route == "/api/v1/state" && method == "GET" -> onMain { snapshot() }
+                        route == "/api/v1/state" && method == "GET" ->
+                            onMain { snapshot(DemoCentral.webUsers?.roleForSession(token).orEmpty()) }
                         route == "/api/v1/action" && method == "POST" -> {
                             val action = readBody(input, headers)
-                            onMain { applyAction(action); DemoCentral.dispatchPending(); DemoCentral.save(); snapshot() }
+                            val actor = DemoCentral.webUsers?.userForSession(token)
+                                ?: throw IllegalArgumentException("Sessão inválida")
+                            val role = actor.role
+                            onMain { applyAction(action, role, actor); DemoCentral.dispatchPending(); DemoCentral.save(); snapshot(role) }
                         }
                         else -> return respond(socket, 405, "application/json", ByteArray(0))
                     }
@@ -466,7 +844,7 @@ internal class DemoHttpServer(
         return result.get()
     }
 
-    private fun snapshot(): JSONObject {
+    private fun snapshot(role: String): JSONObject {
         val battery = (context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager)
             .getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).takeIf { it in 0..100 }
         val memory = ActivityManager.MemoryInfo().also {
@@ -480,23 +858,24 @@ internal class DemoHttpServer(
             .put("storage", if (storage.totalBytes > 0) ((storage.totalBytes - storage.availableBytes) * 100 / storage.totalBytes).toInt() else JSONObject.NULL)
             .put("uptime", "${uptimeMinutes / 60}h ${uptimeMinutes % 60}min")
         return JSONObject()
-            .put("samples", JSONArray(store.visibleReadings.map { JSONObject()
+            .put("role", role)
+            .put("samples", JSONArray(if (role == "admin") store.visibleReadings.map { JSONObject()
                 .put("time", it.time).put("temperature", it.temperature ?: JSONObject.NULL)
                 .put("humidity", it.humidity ?: JSONObject.NULL).put("voltage", it.voltage ?: JSONObject.NULL)
-                .put("deviceId", it.deviceId ?: JSONObject.NULL) }))
-            .put("events", JSONArray(store.events.map { JSONObject()
+                .put("deviceId", it.deviceId ?: JSONObject.NULL) } else emptyList<JSONObject>()))
+            .put("events", JSONArray(if (role == "admin") store.events.map { JSONObject()
                 .put("id", it.id).put("time", it.time)
                 .put("metric", it.metric?.name?.lowercase(Locale.ROOT) ?: JSONObject.NULL)
                 .put("title", it.title).put("detail", it.detail)
                 .put("severity", it.severity.name.lowercase(Locale.ROOT))
                 .put("resolved", it.resolved).put("simulated", it.simulated)
-                .put("deviceId", it.deviceId ?: JSONObject.NULL) }))
-            .put("contacts", JSONArray(store.contacts.map { JSONObject()
+                .put("deviceId", it.deviceId ?: JSONObject.NULL) } else emptyList<JSONObject>()))
+            .put("contacts", JSONArray(if (role == "admin") store.contacts.map { JSONObject()
                 .put("id", it.id).put("name", it.name).put("role", it.role)
                 .put("phone", it.phone).put("email", it.email)
                 .put("metrics", JSONArray(it.metrics.map { m -> m.name.lowercase(Locale.ROOT) }))
                 .put("channels", JSONArray(it.channels.map { c -> c.name.lowercase(Locale.ROOT) }))
-                .put("active", it.active) }))
+                .put("active", it.active) } else emptyList<JSONObject>()))
             .put("limits", JSONObject().put("temperature", store.temperatureLimit.toInt())
                 .put("humidity", store.humidityLimit.toInt()).put("nominalVoltage", store.nominalVoltage.toInt())
                 .put("tolerance", store.voltageTolerance.toInt()))
@@ -504,30 +883,68 @@ internal class DemoHttpServer(
             .put("running", store.simulationRunning).put("offline", store.offlineDemo)
             .put("mode", if (store.liveMode) "esp" else "demo")
             .put("selectedDeviceId", store.currentDeviceId ?: JSONObject.NULL)
-            .put("deliveries", JSONArray(store.events.flatMap { event -> store.contacts.flatMap { contact ->
+            .put("deliveries", JSONArray(if (role == "admin") store.events.flatMap { event -> store.contacts.flatMap { contact ->
                 Channel.entries.mapNotNull { channel -> deliveryStatus(event, contact, channel) }
-            } }.take(100)))
+            } }.take(100) else emptyList<JSONObject>()))
             .put("devices", JSONArray(store.currentEnvironments.values.sortedBy { it.name }.map { profile -> JSONObject()
                 .put("id", profile.deviceId).put("name", profile.name).put("icon", profile.icon).put("favorite", profile.favorite)
+                .put("isTestPoint", profile.isTestPoint || profile.deviceId == EnvironmentProfile.TEST_POINT_ID)
+                .put("doorType", if (role == "student") JSONObject.NULL else profile.doorType)
+                .put("guardStaffId", if (role == "student") "" else profile.guardStaffId)
+                    .put("guardName", if (role == "student") "" else
+                        webUsers?.users?.firstOrNull { it.id == profile.guardStaffId }?.name.orEmpty())
+                    .put("guardPhone", if (role == "admin")
+                        webUsers?.users?.firstOrNull { it.id == profile.guardStaffId }?.phone.orEmpty() else "")
+                    .put("doorState", if (role == "student") JSONObject.NULL else profile.doorState)
+                    .put("doorStateAt", if (role == "student") JSONObject.NULL else profile.doorStateAt)
                 .put("lastSeen", store.lastSeen[profile.deviceId] ?: JSONObject.NULL)
                 .put("online", if (store.liveMode) store.lastSeen[profile.deviceId]?.let { store.now - it in 0..15_000L } ?: false else !store.offlineDemo)
-                .put("limits", JSONObject()
-                    .put("temperatureMin", profile.temperatureMin).put("temperatureMax", profile.temperatureMax)
-                    .put("humidityMin", profile.humidityMin).put("humidityMax", profile.humidityMax)
-                    .put("voltageMin", profile.voltageMin).put("voltageMax", profile.voltageMax)) }))
-            .put("physicalTests", JSONArray(if (store.liveMode)
+                .put("limits", JSONObject().apply {
+                    if (role != "student") {
+                        put("temperatureMin", profile.temperatureMin).put("temperatureMax", profile.temperatureMax)
+                        put("humidityMin", profile.humidityMin).put("humidityMax", profile.humidityMax)
+                        put("voltageMin", profile.voltageMin).put("voltageMax", profile.voltageMax)
+                    }
+                }) }))
+            .put("staffUsers", JSONArray(if (role == "admin") webUsers?.users?.filter {
+                it.role == "staff" && it.active && it.phone.isNotBlank()
+            }?.map {
+                JSONObject().put("id", it.id).put("name", it.name).put("phone", it.phone)
+            } ?: emptyList<JSONObject>() else emptyList<JSONObject>()))
+            .put("acSchedules", JSONArray(if (can(role, "schedule")) store.acSchedules.map { schedule -> JSONObject()
+                .put("id", schedule.id).put("deviceId", schedule.deviceId).put("days", JSONArray(schedule.days.sorted()))
+                .put("start", schedule.start).put("end", schedule.end).put("enabled", schedule.enabled) }
+                else emptyList<JSONObject>()))
+            .put("doorAccessLogs", JSONArray(if (role == "admin" || role == "staff") store.doorAccessLogs.map { entry ->
+                JSONObject().put("id", entry.id).put("deviceId", entry.deviceId)
+                    .put("roomName", entry.roomName).put("time", entry.time)
+                    .put("actorId", entry.actorId).put("actorName", entry.actorName)
+                    .put("actorRole", entry.actorRole).put("action", entry.action)
+                    .put("method", entry.method).put("status", entry.status).put("detail", entry.detail)
+            } else emptyList<JSONObject>()))
+            .put("scheduleMigrationNotice", if (can(role, "schedule")) store.scheduleMigrationNotice else "")
+            .put("physicalTests", JSONArray(if (store.liveMode && role == "admin")
                 (store.environments.keys + DemoCentral.testPresence.keys + DemoCentral.testIrSignals.keys +
                     DemoCentral.testRelayStates.keys).distinct().sorted().map { physicalTestSnapshot(it) }
                 else emptyList<JSONObject>()))
-            .put("relayControl", store.selectedDeviceId?.takeIf { store.liveMode }?.let { physicalTestSnapshot(it) }
+            .put("relayControl", store.selectedDeviceId?.takeIf { store.liveMode }?.let {
+                if (role == "admin") physicalTestSnapshot(it) else acControlSnapshot(it)
+            }
                 ?: JSONObject.NULL)
             .put("mqttAvailable", DemoCentral.mqttStatus.startsWith("Recebendo"))
+            .put("doorStatus", if (can(role, "door")) doorStatus else "")
+            .put("scheduleStatus", if (can(role, "schedule")) scheduleStatus else "")
             .put("settings", DeliverySettings(context).let { settings -> JSONObject()
-                .put("smtpHost", settings.smtpHost).put("smtpUser", settings.smtpUser).put("smtpFrom", settings.smtpFrom)
-                .put("smtpConfigured", settings.smtpPassword.isNotEmpty())
-                .put("bridgeRuntime", EmbeddedBridge.status).put("tlsFingerprint", WebTls.fingerprint)
-                .put("bridgeUrl", settings.bridgeUrl).put("bridgeConfigured", settings.bridgeToken.isNotEmpty())
-                .put("mqttSecret", DemoCentral.mqttSecret).put("mqttStatus", DemoCentral.mqttStatus)
+                .put("smtpHost", if (role == "admin") settings.smtpHost else "")
+                .put("smtpUser", if (role == "admin") settings.smtpUser else "")
+                .put("smtpFrom", if (role == "admin") settings.smtpFrom else "")
+                .put("smtpConfigured", role == "admin" && settings.smtpPassword.isNotEmpty())
+                .put("bridgeRuntime", if (role == "admin") EmbeddedBridge.status else "")
+                .put("tlsFingerprint", if (role == "admin") WebTls.fingerprint else "")
+                .put("bridgeUrl", if (role == "admin") settings.bridgeUrl else "")
+                .put("bridgeConfigured", role == "admin" && settings.bridgeToken.isNotEmpty())
+                .put("mqttSecret", if (role == "admin") DemoCentral.mqttSecret else JSONObject.NULL)
+                .put("mqttStatus", DemoCentral.mqttStatus)
                 .put("webStatus", DemoCentral.status).put("webUrls", JSONArray(DemoCentral.urls))
                 .put("smsGranted", context.checkSelfPermission(android.Manifest.permission.SEND_SMS) == android.content.pm.PackageManager.PERMISSION_GRANTED)
                 .put("notificationsGranted", android.os.Build.VERSION.SDK_INT < 33 ||
@@ -537,10 +954,25 @@ internal class DemoHttpServer(
     }
 
     // Include devices seen only through PIR/IR before their first valid sensor sample.
+    private fun acControlSnapshot(id: String): JSONObject = JSONObject()
+        .put("deviceId", id)
+        .put("irAvailable", DemoCentral.canSendTestIr(id))
+        .put("acPower", DemoCentral.testAcPower)
+        .put("acTemperature", DemoCentral.testAcTemperature)
+        .put("acStatus", DemoCentral.testAcStatus)
+
     private fun physicalTestSnapshot(id: String): JSONObject {
         val latest = store.liveReadings.firstOrNull { it.deviceId == id }
+        val room = store.environments[id]
         return JSONObject()
             .put("deviceId", id).put("name", store.environments[id]?.name ?: id)
+            .put("isTestPoint", store.environments[id]?.isTestPoint
+                ?: id == EnvironmentProfile.TEST_POINT_ID)
+            .put("doorType", room?.doorType ?: "electric")
+            .put("guardStaffId", room?.guardStaffId.orEmpty())
+            .put("guardName", webUsers?.users?.firstOrNull { it.id == room?.guardStaffId }?.name.orEmpty())
+            .put("doorState", room?.doorState ?: "closed")
+            .put("doorStateAt", room?.doorStateAt ?: 0L)
             .put("temperature", latest?.temperature ?: JSONObject.NULL)
             .put("humidity", latest?.humidity ?: JSONObject.NULL)
             .put("lastSeen", store.lastSeen[id] ?: JSONObject.NULL)
@@ -548,6 +980,10 @@ internal class DemoHttpServer(
             .put("relayAt", DemoCentral.testRelayStates[id]?.second ?: JSONObject.NULL)
             .put("state", DemoCentral.testRelayStates[id]?.first ?: JSONObject.NULL)
             .put("available", DemoCentral.canToggleTestRelay(id))
+            .put("irAvailable", DemoCentral.canSendTestIr(id))
+            .put("acPower", DemoCentral.testAcPower)
+            .put("acTemperature", DemoCentral.testAcTemperature)
+            .put("acStatus", DemoCentral.testAcStatus)
             .put("pending", DemoCentral.testCommandPending).put("status", DemoCentral.testCommandStatus)
             .put("presence", DemoCentral.testPresence[id]?.first ?: JSONObject.NULL)
             .put("ir", DemoCentral.testIrSignals[id]?.let { signal -> JSONObject()
@@ -555,24 +991,63 @@ internal class DemoHttpServer(
                 .put("repeat", signal.repeat).put("receivedAt", signal.receivedAt) } ?: JSONObject.NULL)
     }
 
-    private fun applyAction(action: JSONObject) {
+    private fun applyAction(action: JSONObject, role: String, actor: WebUser? = null) {
         when (action.optString("type")) {
-            "mode" -> { if (action.optString("value") == "demo") require(action.optBoolean("acknowledgeRealDelivery")) { "Confirme que o demo pode enviar mensagens reais" }; store.liveMode = when (action.getString("value")) {
+            "mode" -> { require(role == "admin") { "Somente admin pode trocar o modo" }
+                if (action.optString("value") == "demo") require(action.optBoolean("acknowledgeRealDelivery")) { "Confirme que o demo pode enviar mensagens reais" }; store.liveMode = when (action.getString("value")) {
                 "esp" -> true; "demo" -> false
                 else -> throw IllegalArgumentException("Modo inválido")
             }; if (!store.liveMode) store.simulationRunning = true }
             "toggleRelay" -> {
                 val id = action.getString("id")
+                require(role == "admin") { "Somente admin pode alternar o relé manualmente" }
                 require(store.liveMode && id == store.selectedDeviceId) { "Selecione um dispositivo real" }
                 require(DemoCentral.canToggleTestRelay(id)) { "Estado do relé indisponível ou desatualizado" }
                 DemoCentral.toggleTestRelay(id)
+            }
+            "setAcPower" -> {
+                val id = action.getString("id")
+                require(can(role, "air")) { "Seu perfil não pode controlar o ar" }
+                require(store.liveMode && id == store.selectedDeviceId) { "Selecione um dispositivo real" }
+                require(DemoCentral.canSendTestIr(id)) { "Emissão IR indisponível" }
+                DemoCentral.sendTestAc(id, action.getBoolean("power"))
+            }
+            "setAcTemperature" -> {
+                val id = action.getString("id")
+                require(can(role, "air")) { "Seu perfil não pode controlar o ar" }
+                require(store.liveMode && id == store.selectedDeviceId) { "Selecione um dispositivo real" }
+                require(DemoCentral.canSendTestIr(id)) { "Emissão IR indisponível" }
+                DemoCentral.sendTestAc(id, true, action.getInt("temperature"))
             }
             "selectedDevice" -> {
                 val id = action.getString("value")
                 store.selectEnvironment(id)
             }
+            "openDoor" -> {
+                val id = action.getString("id")
+                require(id == store.selectedDeviceId) { "Selecione a sala antes de abrir a porta" }
+                openRoomDoor(id, role, actor?.id ?: currentUserId, actor?.name ?: currentUserName)
+            }
+            "closeDoor" -> {
+                val id = action.getString("id")
+                require(id == store.selectedDeviceId) { "Selecione a sala antes de atualizar a porta" }
+                closeRoomDoor(id, role, actor?.id ?: currentUserId, actor?.name ?: currentUserName)
+            }
+            "saveAcSchedule" -> {
+                val id = action.getString("id")
+                require(id == store.selectedDeviceId) { "Selecione a sala antes de agendar" }
+                val daysArray = action.getJSONArray("days")
+                val days = (0 until daysArray.length()).map { daysArray.getInt(it) }.toSet()
+                saveSchedule(AcSchedule(action.optString("scheduleId").ifBlank { UUID.randomUUID().toString() },
+                    id, days, action.getString("start"), action.getString("end")), role)
+            }
+            "removeAcSchedule" -> removeSchedule(action.getString("scheduleId"), role)
             "saveEnvironment" -> {
+                require(role == "admin") { "Somente admin pode cadastrar salas" }
                 val profile = action.getJSONObject("environment")
+                require(profile.has("doorType") && profile.has("guardStaffId")) {
+                    "Informe o tipo de porta e o staff responsável"
+                }
                 val limits = profile.getJSONObject("limits")
                 fun number(key: String) = limits.optDouble(key, Double.NaN).toFloat()
                 val environment = EnvironmentProfile(
@@ -581,20 +1056,44 @@ internal class DemoHttpServer(
                     temperatureMin = number("temperatureMin"), temperatureMax = number("temperatureMax"),
                     humidityMin = number("humidityMin"), humidityMax = number("humidityMax"),
                     voltageMin = number("voltageMin"), voltageMax = number("voltageMax"),
-                    favorite = profile.optBoolean("favorite", store.currentEnvironments[profile.optString("id")]?.favorite ?: false))
+                    favorite = profile.optBoolean("favorite", store.currentEnvironments[profile.optString("id")]?.favorite ?: false),
+                    isTestPoint = profile.optBoolean("isTestPoint",
+                        store.currentEnvironments[profile.optString("id")]?.isTestPoint
+                            ?: profile.optString("id") == EnvironmentProfile.TEST_POINT_ID),
+                    doorType = profile.optString("doorType",
+                        store.currentEnvironments[profile.optString("id")]?.doorType ?: "electric"),
+                    guardStaffId = profile.optString("guardStaffId",
+                        store.currentEnvironments[profile.optString("id")]?.guardStaffId.orEmpty()),
+                    doorState = profile.optString("doorState",
+                        store.currentEnvironments[profile.optString("id")]?.doorState ?: "closed"),
+                    doorStateAt = profile.optLong("doorStateAt",
+                        store.currentEnvironments[profile.optString("id")]?.doorStateAt ?: 0L))
+                require(webUsers?.users?.any {
+                    it.id == environment.guardStaffId && it.role == "staff" && it.active && it.phone.isNotBlank()
+                } == true) {
+                    "Atribua um usuário staff ativo com contato WhatsApp"
+                }
                 if (store.liveMode) store.saveEnvironment(environment) else store.saveDemoEnvironment(environment)
             }
+            "removeEnvironment" -> {
+                require(role == "admin") { "Somente admin pode remover salas" }
+                val id = action.getString("id")
+                store.removeEnvironment(id)
+            }
             "favoriteEnvironment" -> {
+                require(role == "admin") { "Somente admin pode editar salas" }
                 val id = action.getString("id")
                 val old = store.currentEnvironments[id] ?: throw IllegalArgumentException("Ambiente desconhecido")
                 if (store.liveMode) store.saveEnvironment(old.copy(favorite = action.getBoolean("value")))
                 else store.saveDemoEnvironment(old.copy(favorite = action.getBoolean("value")))
             }
-            "simulateAlert" -> store.simulateAlert(metric(action.getString("metric")))
-            "testAlert" -> DemoCentral.sendTest(store.simulateAlert(metric(action.getString("metric"))))
-            "setDemoReading" -> store.setDemoReading(action.getString("id"), action.getDouble("temperature").toFloat(),
-                action.getDouble("humidity").toFloat(), action.getDouble("voltage").toFloat())
+            "simulateAlert" -> { require(role == "admin"); store.simulateAlert(metric(action.getString("metric"))) }
+            "testAlert" -> { require(role == "admin"); DemoCentral.sendTest(store.simulateAlert(metric(action.getString("metric")))) }
+            "setDemoReading" -> { require(role == "admin")
+                store.setDemoReading(action.getString("id"), action.getDouble("temperature").toFloat(),
+                    action.getDouble("humidity").toFloat(), action.getDouble("voltage").toFloat()) }
             "deliverySettings" -> {
+                require(role == "admin") { "Somente admin pode alterar integrações" }
                 val settings = DeliverySettings(context)
                 val host = action.optString("smtpHost").trim(); val user = action.optString("smtpUser").trim()
                 val from = action.optString("smtpFrom").trim(); val bridge = action.optString("bridgeUrl").trim()
@@ -605,22 +1104,26 @@ internal class DemoHttpServer(
                 action.optString("smtpPassword").takeIf { it.isNotBlank() }?.let { settings.smtpPassword = it }
                 action.optString("bridgeToken").takeIf { it.isNotBlank() }?.let { settings.bridgeToken = it }
             }
-            "resolveAlert" -> store.resolveAlert(action.getString("id"))
+            "resolveAlert" -> { require(role == "admin"); store.resolveAlert(action.getString("id")) }
             "addContact" -> {
+                require(role == "admin")
                 val name = action.getString("name").trim()
                 require(name.isNotEmpty() && name.length <= 60) { "Nome inválido" }
                 store.addContact(name, action.optString("role").take(60))
             }
             "contactActive" -> {
+                require(role == "admin")
                 val old = contact(action.getString("id"))
                 store.updateContact(old.copy(active = action.getBoolean("value")))
             }
             "contactDestination" -> {
+                require(role == "admin")
                 val old = contact(action.getString("id"))
                 store.updateContact(old.copy(phone = action.optString("phone").trim(),
                     email = action.optString("email").trim()))
             }
             "contactItem" -> {
+                require(role == "admin")
                 val old = contact(action.getString("id"))
                 val value = action.getString("value")
                 when (action.getString("group")) {
@@ -635,16 +1138,17 @@ internal class DemoHttpServer(
                     else -> throw IllegalArgumentException("Filtro inválido")
                 }
             }
-            "running" -> { require(!store.liveMode); store.simulationRunning = action.getBoolean("value") }
-            "offline" -> { require(!store.liveMode); if (store.offlineDemo != action.getBoolean("value")) store.simulateDisconnection() }
+            "running" -> { require(role == "admin" && !store.liveMode); store.simulationRunning = action.getBoolean("value") }
+            "offline" -> { require(role == "admin" && !store.liveMode); if (store.offlineDemo != action.getBoolean("value")) store.simulateDisconnection() }
             "channel" -> {
+                require(role == "admin")
                 val channel = channel(action.getString("channel"))
                 val enabled = action.getBoolean("value")
                 if (enabled && channel !in store.enabledChannels) store.enabledChannels.add(channel)
                 if (!enabled) store.enabledChannels.remove(channel)
             }
             "limit" -> {
-                require(!store.liveMode)
+                require(role == "admin" && !store.liveMode)
                 val value = action.getDouble("value").toFloat()
                 when (action.getString("key")) {
                     "temperature" -> { require(value in 20f..35f); store.temperatureLimit = value }
