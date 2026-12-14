@@ -23,8 +23,7 @@ internal object EspTelemetry {
         }
         val temperature = value("temperatura_c", -40f..85f)
         val humidity = value("umidade_pct", 0f..100f)
-        val voltage = value("tensao_rms_v", 0f..300f)
-        require(temperature != null || humidity != null || voltage != null) { "Amostra sem medidas válidas" }
-        return Reading(receivedAt, temperature, humidity, voltage, device)
+        require(temperature != null || humidity != null) { "Amostra sem medidas válidas" }
+        return Reading(receivedAt, temperature, humidity, device)
     }
 }

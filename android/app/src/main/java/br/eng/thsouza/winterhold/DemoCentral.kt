@@ -879,7 +879,7 @@ internal class DemoHttpServer(
             .put("role", role)
             .put("samples", JSONArray(if (role == "admin") store.visibleReadings.map { JSONObject()
                 .put("time", it.time).put("temperature", it.temperature ?: JSONObject.NULL)
-                .put("humidity", it.humidity ?: JSONObject.NULL).put("voltage", it.voltage ?: JSONObject.NULL)
+                .put("humidity", it.humidity ?: JSONObject.NULL)
                 .put("deviceId", it.deviceId ?: JSONObject.NULL) } else emptyList<JSONObject>()))
             .put("events", JSONArray(if (role == "admin") store.events.map { JSONObject()
                 .put("id", it.id).put("time", it.time)
@@ -895,8 +895,7 @@ internal class DemoHttpServer(
                 .put("channels", JSONArray(it.channels.map { c -> c.name.lowercase(Locale.ROOT) }))
                 .put("active", it.active) } else emptyList<JSONObject>()))
             .put("limits", JSONObject().put("temperature", store.temperatureLimit.toInt())
-                .put("humidity", store.humidityLimit.toInt()).put("nominalVoltage", store.nominalVoltage.toInt())
-                .put("tolerance", store.voltageTolerance.toInt()))
+                .put("humidity", store.humidityLimit.toInt()))
             .put("enabledChannels", JSONArray(store.enabledChannels.map { it.name.lowercase(Locale.ROOT) }))
             .put("running", store.simulationRunning).put("offline", store.offlineDemo)
             .put("mode", if (store.liveMode) "esp" else "demo")
@@ -921,7 +920,6 @@ internal class DemoHttpServer(
                     if (role != "student") {
                         put("temperatureMin", profile.temperatureMin).put("temperatureMax", profile.temperatureMax)
                         put("humidityMin", profile.humidityMin).put("humidityMax", profile.humidityMax)
-                        put("voltageMin", profile.voltageMin).put("voltageMax", profile.voltageMax)
                     }
                 }) }))
             .put("staffUsers", JSONArray(if (role == "admin") DemoCentral.webUsers?.users?.filter {
@@ -1073,7 +1071,6 @@ internal class DemoHttpServer(
                     icon = profile.optString("icon"),
                     temperatureMin = number("temperatureMin"), temperatureMax = number("temperatureMax"),
                     humidityMin = number("humidityMin"), humidityMax = number("humidityMax"),
-                    voltageMin = number("voltageMin"), voltageMax = number("voltageMax"),
                     favorite = profile.optBoolean("favorite", store.currentEnvironments[profile.optString("id")]?.favorite ?: false),
                     isTestPoint = profile.optBoolean("isTestPoint",
                         store.currentEnvironments[profile.optString("id")]?.isTestPoint
@@ -1109,7 +1106,7 @@ internal class DemoHttpServer(
             "testAlert" -> { require(role == "admin"); DemoCentral.sendTest(store.simulateAlert(metric(action.getString("metric")))) }
             "setDemoReading" -> { require(role == "admin")
                 store.setDemoReading(action.getString("id"), action.getDouble("temperature").toFloat(),
-                    action.getDouble("humidity").toFloat(), action.getDouble("voltage").toFloat()) }
+                    action.getDouble("humidity").toFloat()) }
             "deliverySettings" -> {
                 require(role == "admin") { "Somente admin pode alterar integrações" }
                 val settings = DeliverySettings(context)
@@ -1171,8 +1168,6 @@ internal class DemoHttpServer(
                 when (action.getString("key")) {
                     "temperature" -> { require(value in 20f..35f); store.temperatureLimit = value }
                     "humidity" -> { require(value in 40f..90f); store.humidityLimit = value }
-                    "nominalVoltage" -> { require(value in 100f..250f); store.nominalVoltage = value }
-                    "tolerance" -> { require(value in 2f..20f); store.voltageTolerance = value }
                     else -> throw IllegalArgumentException("Limite inválido")
                 }
             }

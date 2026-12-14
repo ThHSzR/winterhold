@@ -241,7 +241,7 @@ function doorAccessLogMarkup(deviceId) {
     ${entries.length > 20 ? '<small>Exibindo os 20 registros mais recentes.</small>' : ''}</details>`;
 }
 function overview() {
-  const latest = state.samples[0] || { temperature: null, humidity: null, voltage: null, time: null };
+  const latest = state.samples[0] || { temperature: null, humidity: null, time: null };
   const live = backend === 'android' && state.mode === 'esp';
   const selected = state.devices?.find(device => device.id === state.selectedDeviceId);
   if (state.role && state.role !== 'admin') return roomOverview(selected);
@@ -263,7 +263,6 @@ function overview() {
       </section>
       <div class="metric-stack">
         ${metricCard('humidity', latest.humidity, `${decimal(selected?.limits.humidityMin)}–${decimal(selected?.limits.humidityMax)}%`)}
-        ${metricCard('voltage', latest.voltage, `${decimal(selected?.limits.voltageMin)}–${decimal(selected?.limits.voltageMax)} V`)}
       </div>
     </div>
     ${live ? `<section class="card card-pad" aria-label="Controle do relé">
@@ -390,11 +389,11 @@ function environmentsPage() {
   const canManageEnvironments = backend === 'preview' || !state.role || state.role === 'admin';
   return `${pageHead('ESP32 / ESPAÇOS', 'Ambientes', state.mode === 'demo' ? 'Cinco ambientes fictícios · ajuste leituras e limites' : 'Um ESP32 por espaço · personalize limites e fixe favoritos',
     backend === 'android' && state.mode === 'esp' && (!state.role || state.role === 'admin') ? '<button class="btn" data-action="add-environment">+ Adicionar</button>' : '')}
-    ${state.mode === 'demo' && canManageEnvironments ? `<section class="card settings-card"><h2>Leitura fictícia</h2><form id="demo-reading-form"><label class="form-field">Ambiente<select name="id">${devices.map(device => `<option value="${device.id}" ${device.id === state.selectedDeviceId ? 'selected' : ''}>${escapeHtml(device.name)}</option>`).join('')}</select></label><div class="environment-ranges">${[['temperature', 'Temperatura °C'], ['humidity', 'Umidade %'], ['voltage', 'Tensão V']].map(([key, label]) => `<label class="form-field">${label}<input type="number" name="${key}" step="any" required value="${state.samples[0]?.[key] ?? ''}"></label>`).join('')}</div><button class="btn" type="submit">Aplicar leitura</button></form><p>Violações e normalizações enviam alertas reais identificados como SIMULADO conforme os destinos e canais configurados.</p></section>` : ''}
+    ${state.mode === 'demo' && canManageEnvironments ? `<section class="card settings-card"><h2>Leitura fictícia</h2><form id="demo-reading-form"><label class="form-field">Ambiente<select name="id">${devices.map(device => `<option value="${device.id}" ${device.id === state.selectedDeviceId ? 'selected' : ''}>${escapeHtml(device.name)}</option>`).join('')}</select></label><div class="environment-ranges">${[['temperature', 'Temperatura °C'], ['humidity', 'Umidade %']].map(([key, label]) => `<label class="form-field">${label}<input type="number" name="${key}" step="any" required value="${state.samples[0]?.[key] ?? ''}"></label>`).join('')}</div><button class="btn" type="submit">Aplicar leitura</button></form><p>Violações e normalizações enviam alertas reais identificados como SIMULADO conforme os destinos e canais configurados.</p></section>` : ''}
     <div class="environment-list">${devices.map(device => `<article class="card environment-card">
       <span class="environment-avatar" aria-hidden="true">${environmentIcons[device.icon] || '❄️'}</span>
       <div class="environment-copy"><strong>${escapeHtml(device.name)}</strong><small>${escapeHtml(device.id)} · ${state.mode === 'demo' ? 'demonstração' : device.online ? 'online' : 'aguardando ESP'}</small>
-        <small>${decimal(device.limits.temperatureMin)}–${decimal(device.limits.temperatureMax)} °C · ${decimal(device.limits.humidityMin)}–${decimal(device.limits.humidityMax)}% · ${decimal(device.limits.voltageMin)}–${decimal(device.limits.voltageMax)} V</small>
+        <small>${decimal(device.limits.temperatureMin)}–${decimal(device.limits.temperatureMax)} °C · ${decimal(device.limits.humidityMin)}–${decimal(device.limits.humidityMax)}%</small>
         ${state.role === 'student' ? '' : `<small>Porta ${device.doorType === 'other' ? 'não elétrica' : 'elétrica'} · responsável: ${escapeHtml(device.guardName || 'não atribuído')}${state.role === 'admin' && device.guardPhone ? ` · WhatsApp ${escapeHtml(device.guardPhone)}` : ''}</small>
         <small>Último estado: ${device.doorState === 'open' ? 'aberta' : 'fechada'}${device.doorStateAt ? ` · ${dateTime(device.doorStateAt)}` : ' · estado inicial registrado'}</small>`}
         ${doorAccessLogMarkup(device.id)}</div>
@@ -527,7 +526,7 @@ function renderDialog() {
   } else if (dialog.type === 'environment') {
     const current = state.devices?.find(device => device.id === dialog.id);
     const limits = current?.limits || { temperatureMin: 18, temperatureMax: 26,
-      humidityMin: 30, humidityMax: 70, voltageMin: 198, voltageMax: 242 };
+      humidityMin: 30, humidityMax: 70 };
     const numberField = (label, key, min, max) => `<label class="form-field">${label}<input type="number" name="${key}" min="${min}" max="${max}" step="any" required value="${limits[key]}"></label>`;
     const staffOptions = (state.staffUsers || []).map(user =>
       `<option value="${escapeHtml(user.id)}" ${current?.guardStaffId === user.id ? 'selected' : ''}>${escapeHtml(user.name)} · ${escapeHtml(user.phone)}</option>`).join('');
@@ -539,7 +538,7 @@ function renderDialog() {
       <label class="form-field">Porteiro/guardinha responsável (contato WhatsApp)<select name="guardStaffId" required><option value="">Selecione um usuário staff ativo</option>${staffOptions}</select></label>
       <div class="environment-ranges"><strong>Temperatura (°C)</strong>${numberField('Mínimo', 'temperatureMin', -40, 85)}${numberField('Máximo', 'temperatureMax', -40, 85)}
       <strong>Umidade (%)</strong>${numberField('Mínimo', 'humidityMin', 0, 100)}${numberField('Máximo', 'humidityMax', 0, 100)}
-      <strong>Tensão (V)</strong>${numberField('Mínimo', 'voltageMin', 0, 300)}${numberField('Máximo', 'voltageMax', 0, 300)}</div>
+      </div>
       <p id="environment-error" class="form-error" role="alert"></p></form>`,
       '<button class="btn ghost" data-action="close-dialog">Cancelar</button><button class="btn" data-action="save-environment">Salvar ambiente</button>');
   }
@@ -611,10 +610,10 @@ document.addEventListener('click', async e => {
     const form = dialogRoot.querySelector('#environment-form');
     if (!form.reportValidity()) return;
     const values = new FormData(form);
-    const keys = ['temperatureMin', 'temperatureMax', 'humidityMin', 'humidityMax', 'voltageMin', 'voltageMax'];
+    const keys = ['temperatureMin', 'temperatureMax', 'humidityMin', 'humidityMax'];
     const limits = Object.fromEntries(keys.map(key => [key, Number(values.get(key))]));
     const error = dialogRoot.querySelector('#environment-error');
-    if (['temperature', 'humidity', 'voltage'].some(key => limits[`${key}Min`] >= limits[`${key}Max`])) {
+    if (['temperature', 'humidity'].some(key => limits[`${key}Min`] >= limits[`${key}Max`])) {
       error.textContent = 'O mínimo deve ser menor que o máximo em cada variável.';
       return;
     }
@@ -775,9 +774,9 @@ document.addEventListener('submit', async event => {
     event.preventDefault();
     const fields = new FormData(event.target);
     const id = String(fields.get('id'));
-    const [temperature, humidity, voltage] = ['temperature', 'humidity', 'voltage'].map(key => Number(fields.get(key)));
-    if (await sendAction({ type: 'setDemoReading', id, temperature, humidity, voltage },
-      () => setDemoReading(state, id, temperature, humidity, voltage), event.target.id)) {
+    const [temperature, humidity] = ['temperature', 'humidity'].map(key => Number(fields.get(key)));
+    if (await sendAction({ type: 'setDemoReading', id, temperature, humidity },
+      () => setDemoReading(state, id, temperature, humidity), event.target.id)) {
       await sendAction({ type: 'selectedDevice', value: id }, () => selectDemoDevice(state, id));
     }
   }

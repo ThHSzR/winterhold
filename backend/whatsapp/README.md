@@ -1,6 +1,6 @@
 # WhatsApp — Baileys integrado e ponte externa opcional
 
-O APK ARM64 da versão `0.9.0` inclui Node 24.18.0 e Baileys 7.0.2. O aplicativo prepara os módulos privados, inicia e supervisiona o processo e mostra o QR no APK e na web autenticada. **Termux, PM2 e um servidor separado não são requisitos para esse APK.**
+O APK ARM64 da versão `0.9.1` inclui Node 24.18.0 e Baileys 7.0.2. O aplicativo prepara os módulos privados, inicia e supervisiona o processo e mostra o QR no APK e na web autenticada. **Termux, PM2 e um servidor separado não são requisitos para esse APK.**
 
 A ponte envia para o identificador formado a partir do telefone E.164 configurado. Confira o recebimento no destino durante o comissionamento; a resposta `submitted` confirma somente a submissão à biblioteca.
 

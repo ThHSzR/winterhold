@@ -17,7 +17,7 @@ test('cinco ambientes demo têm leituras próprias e desvios apenas fictícios',
   const state = createDemoState(1_000_000);
   assert.equal(state.devices.length, 5);
   const previous = state.samples[0].temperature;
-  setDemoReading(state, 'demo_servidores', 30, 40, 220, 1_000_001);
+  setDemoReading(state, 'demo_servidores', 30, 40, 1_000_001);
   assert.equal(state.samples[0].temperature, previous);
   assert.equal(state.events[0].simulated, true);
   assert.equal(state.events[0].deviceId, 'demo_servidores');
@@ -44,14 +44,14 @@ test('amostras demo avançam somente quando a simulação e a conexão estão at
 
 test('evento é criado, filtrado por variável e canal, e resolvido sem entrega real', () => {
   const state = createDemoState();
-  const alert = simulateAlert(state, 'voltage', 1_000_000);
+  const alert = simulateAlert(state, 'humidity', 1_000_000);
   assert.equal(alert.simulated, true);
   let routes = routeAlert(state, alert);
-  assert.deepEqual(routes.map(route => route.contact.id), ['maintenance', 'electrical']);
-  state.enabledChannels = ['email'];
+  assert.deepEqual(routes.map(route => route.contact.id), ['maintenance', 'management']);
+  state.enabledChannels = [];
   assert.deepEqual(routeAlert(state, alert), []);
   state.enabledChannels = ['sms'];
-  toggleContactItem(state, 'electrical', 'metrics', 'voltage');
+  toggleContactItem(state, 'management', 'metrics', 'humidity');
   routes = routeAlert(state, alert);
   assert.deepEqual(routes.map(route => route.contact.id), ['maintenance']);
   resolveAlert(state, alert.id);

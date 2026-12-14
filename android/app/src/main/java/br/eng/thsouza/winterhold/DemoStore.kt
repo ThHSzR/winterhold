@@ -14,7 +14,6 @@ import kotlin.math.sin
 enum class Metric(val label: String, val unit: String) {
     TEMPERATURE("Temperatura", "°C"),
     HUMIDITY("Umidade", "%"),
-    VOLTAGE("Tensão", "V")
 }
 
 enum class Channel(val label: String) {
@@ -27,13 +26,11 @@ data class Reading(
     val time: Long,
     val temperature: Float?,
     val humidity: Float?,
-    val voltage: Float?,
     val deviceId: String? = null
 ) {
     fun value(metric: Metric): Float? = when (metric) {
         Metric.TEMPERATURE -> temperature
         Metric.HUMIDITY -> humidity
-        Metric.VOLTAGE -> voltage
     }
 }
 
@@ -98,8 +95,6 @@ data class EnvironmentProfile(
     val temperatureMax: Float = 26f,
     val humidityMin: Float = 30f,
     val humidityMax: Float = 70f,
-    val voltageMin: Float = 198f,
-    val voltageMax: Float = 242f,
     val favorite: Boolean = false,
     val isTestPoint: Boolean = false,
     val doorType: String = "electric",
@@ -124,15 +119,12 @@ data class EnvironmentProfile(
             temperatureMax in -40f..85f && temperatureMin < temperatureMax) { "Faixa de temperatura inválida" }
         require(humidityMin.isFinite() && humidityMax.isFinite() && humidityMin in 0f..100f &&
             humidityMax in 0f..100f && humidityMin < humidityMax) { "Faixa de umidade inválida" }
-        require(voltageMin.isFinite() && voltageMax.isFinite() && voltageMin in 0f..300f &&
-            voltageMax in 0f..300f && voltageMin < voltageMax) { "Faixa de tensão inválida" }
         return this
     }
 
     fun bounds(metric: Metric): Pair<Float, Float> = when (metric) {
         Metric.TEMPERATURE -> temperatureMin to temperatureMax
         Metric.HUMIDITY -> humidityMin to humidityMax
-        Metric.VOLTAGE -> voltageMin to voltageMax
     }
 }
 
@@ -190,11 +182,11 @@ class DemoStore {
     var selectedDemoId by mutableStateOf("demo_sala01")
     companion object {
         val demoPresets = listOf(
-            EnvironmentProfile("demo_sala01", "Sala de aula 01", "classroom", 19f, 26f, 35f, 65f, 198f, 242f, true),
-            EnvironmentProfile("demo_lab02", "Laboratório 02", "lab", 20f, 24f, 40f, 60f, 205f, 235f, true),
-            EnvironmentProfile("demo_servidores", "Sala de servidores", "server", 17f, 22f, 30f, 55f, 208f, 232f),
-            EnvironmentProfile("demo_adm", "Administração", "office", 21f, 28f, 35f, 70f, 200f, 240f),
-            EnvironmentProfile("demo_auditorio", "Auditório", "snow", 18f, 25f, 30f, 68f, 198f, 242f)
+            EnvironmentProfile("demo_sala01", "Sala de aula 01", "classroom", 19f, 26f, 35f, 65f, true),
+            EnvironmentProfile("demo_lab02", "Laboratório 02", "lab", 20f, 24f, 40f, 60f, true),
+            EnvironmentProfile("demo_servidores", "Sala de servidores", "server", 17f, 22f, 30f, 55f),
+            EnvironmentProfile("demo_adm", "Administração", "office", 21f, 28f, 35f, 70f),
+            EnvironmentProfile("demo_auditorio", "Auditório", "snow", 18f, 25f, 30f, 68f)
         )
     }
     val events = mutableStateListOf<AlertEvent>()
@@ -202,8 +194,6 @@ class DemoStore {
 
     var temperatureLimit by mutableFloatStateOf(26f)
     var humidityLimit by mutableFloatStateOf(70f)
-    var nominalVoltage by mutableFloatStateOf(220f)
-    var voltageTolerance by mutableFloatStateOf(10f)
     var simulationRunning by mutableStateOf(false)
     var offlineDemo by mutableStateOf(false)
     var liveMode by mutableStateOf(true)
@@ -223,7 +213,7 @@ class DemoStore {
                 readings.add(Reading(now - i * 5 * 60_000L,
                     22f + demoPresets.indexOf(profile) * .5f + .9f * sin(step / 5.0).toFloat(),
                     52f + demoPresets.indexOf(profile) * 2f + 4f * sin(step / 7.0).toFloat(),
-                    220f + 2.5f * sin(step / 3.0).toFloat(), profile.deviceId))
+                    profile.deviceId))
             }
         }
         readings.sortWith(compareByDescending { it.time })
@@ -234,14 +224,6 @@ class DemoStore {
             title = "Temperatura acima do limite",
             detail = "Sala 01 · 27,1 °C por 5 min · limite 26 °C",
             severity = Severity.WARNING,
-            resolved = true
-        ))
-        events.add(AlertEvent(
-            time = now - 95 * 60_000L,
-            metric = Metric.VOLTAGE,
-            title = "Oscilação de tensão",
-            detail = "Sala 01 · 194 V · faixa configurada 198–242 V",
-            severity = Severity.CRITICAL,
             resolved = true
         ))
         events.add(AlertEvent(
@@ -258,11 +240,6 @@ class DemoStore {
             channels = setOf(Channel.SMS, Channel.WHATSAPP)
         ))
         contacts.add(DemoContact(
-            name = "Técnico elétrico", role = "Elétrica",
-            metrics = setOf(Metric.VOLTAGE),
-            channels = setOf(Channel.SMS)
-        ))
-        contacts.add(DemoContact(
             name = "Gestão de instalações", role = "Gestão",
             metrics = setOf(Metric.TEMPERATURE, Metric.HUMIDITY),
             channels = setOf(Channel.EMAIL, Channel.WHATSAPP)
@@ -272,7 +249,7 @@ class DemoStore {
     val visibleReadings: List<Reading> get() = if (liveMode) {
         liveReadings.filter { it.deviceId == selectedDeviceId }
     } else readings.filter { it.deviceId == selectedDemoId }
-    val latest: Reading get() = visibleReadings.firstOrNull() ?: Reading(0, null, null, null)
+    val latest: Reading get() = visibleReadings.firstOrNull() ?: Reading(0, null, null)
     val deviceOnline: Boolean get() = selectedDeviceId?.let { id ->
         lastSeen[id]?.let { now - it in 0..15_000L }
     } ?: false
@@ -289,11 +266,10 @@ class DemoStore {
         require(profile.deviceId in demoEnvironments) { "Ambiente demo desconhecido" }
         demoEnvironments[profile.deviceId] = profile
     }
-    fun setDemoReading(id: String, temperature: Float, humidity: Float, voltage: Float): List<AlertEvent> {
+    fun setDemoReading(id: String, temperature: Float, humidity: Float): List<AlertEvent> {
         require(!liveMode && id in demoEnvironments) { "Ative a demonstração e selecione um ambiente" }
-        require(temperature.isFinite() && temperature in -40f..85f && humidity.isFinite() && humidity in 0f..100f &&
-            voltage.isFinite() && voltage in 0f..300f) { "Leitura fora da faixa física" }
-        val reading = Reading(System.currentTimeMillis(), temperature, humidity, voltage, id)
+        require(temperature.isFinite() && temperature in -40f..85f && humidity.isFinite() && humidity in 0f..100f) { "Leitura fora da faixa física" }
+        val reading = Reading(System.currentTimeMillis(), temperature, humidity, id)
         readings.add(0, reading)
         readings.indices.filter { readings[it].deviceId == id }.drop(60).asReversed().forEach { readings.removeAt(it) }
         now = reading.time
@@ -388,8 +364,6 @@ class DemoStore {
 
     private fun defaultEnvironment(id: String) = EnvironmentProfile(id, id,
         temperatureMax = temperatureLimit, humidityMax = humidityLimit,
-        voltageMin = nominalVoltage * (1 - voltageTolerance / 100),
-        voltageMax = nominalVoltage * (1 + voltageTolerance / 100),
         isTestPoint = id == EnvironmentProfile.TEST_POINT_ID)
 
     fun heartbeat(at: Long = System.currentTimeMillis()) {
@@ -432,7 +406,7 @@ class DemoStore {
         if (violation != null && activeViolations.add("$key:$violation"))
             addEvent(id, metric, "${metric.label} ${if (violation == "min") "abaixo do mínimo" else "acima do máximo"}",
                 "$id · $value ${metric.unit} · faixa $low–$high ${metric.unit}",
-                if (metric == Metric.VOLTAGE) Severity.CRITICAL else Severity.WARNING, simulated = simulated)
+                Severity.WARNING, simulated = simulated)
     }
 
     private fun addEvent(deviceId: String, metric: Metric?, title: String, detail: String, severity: Severity,
@@ -450,7 +424,7 @@ class DemoStore {
             readings.add(0, Reading(System.currentTimeMillis(),
                 (previous?.temperature ?: 22f) + .08f * sin(tick / 5.0).toFloat(),
                 (previous?.humidity ?: 55f) + .15f * sin(tick / 7.0).toFloat(),
-                (previous?.voltage ?: 220f) + .1f * sin(tick / 3.0).toFloat(), profile.deviceId))
+                profile.deviceId))
             readings.indices.filter { readings[it].deviceId == profile.deviceId }.drop(60).asReversed().forEach { readings.removeAt(it) }
             val latest = readings.first { it.deviceId == profile.deviceId }
             now = latest.time
@@ -469,7 +443,7 @@ class DemoStore {
         return AlertEvent(time = System.currentTimeMillis(), metric = metric,
             title = "Teste de ${metric.label.lowercase()}",
             detail = "${profile.name} · $id · limite $low–$high ${metric.unit}",
-            severity = if (metric == Metric.VOLTAGE) Severity.CRITICAL else Severity.WARNING,
+            severity = Severity.WARNING,
             simulated = true, deviceId = id).also { events.add(0, it) }
     }
 
@@ -515,16 +489,15 @@ class DemoStore {
         .put("activeViolations", JSONArray(activeViolations.sorted()))
         .put("readings", JSONArray(readings.map { JSONObject()
             .put("time", it.time).put("temperature", it.temperature)
-            .put("humidity", it.humidity).put("voltage", it.voltage).put("deviceId", it.deviceId) }))
+            .put("humidity", it.humidity).put("deviceId", it.deviceId) }))
         .put("liveReadings", JSONArray(liveReadings.map { JSONObject()
             .put("time", it.time).put("temperature", it.temperature).put("humidity", it.humidity)
-            .put("voltage", it.voltage).put("deviceId", it.deviceId) }))
+            .put("deviceId", it.deviceId) }))
         .put("lastSeen", JSONObject(lastSeen.toMap()))
         .put("environments", JSONArray(environments.values.sortedBy { it.deviceId }.map { profile -> JSONObject()
             .put("deviceId", profile.deviceId).put("name", profile.name).put("icon", profile.icon)
             .put("temperatureMin", profile.temperatureMin).put("temperatureMax", profile.temperatureMax)
             .put("humidityMin", profile.humidityMin).put("humidityMax", profile.humidityMax)
-            .put("voltageMin", profile.voltageMin).put("voltageMax", profile.voltageMax)
             .put("favorite", profile.favorite).put("isTestPoint", profile.isTestPoint || profile.deviceId == EnvironmentProfile.TEST_POINT_ID)
             .put("doorType", profile.doorType).put("guardStaffId", profile.guardStaffId)
             .put("doorState", profile.doorState).put("doorStateAt", profile.doorStateAt) }))
@@ -532,7 +505,6 @@ class DemoStore {
             .put("deviceId", profile.deviceId).put("name", profile.name).put("icon", profile.icon)
             .put("temperatureMin", profile.temperatureMin).put("temperatureMax", profile.temperatureMax)
             .put("humidityMin", profile.humidityMin).put("humidityMax", profile.humidityMax)
-            .put("voltageMin", profile.voltageMin).put("voltageMax", profile.voltageMax)
             .put("favorite", profile.favorite) }))
         .put("acSchedules", JSONArray(acSchedules.map { schedule -> JSONObject()
             .put("id", schedule.id).put("deviceId", schedule.deviceId)
@@ -555,7 +527,6 @@ class DemoStore {
             .put("channels", JSONArray(it.channels.map { channel -> channel.name }))
             .put("active", it.active).put("phone", it.phone).put("email", it.email) }))
         .put("temperatureLimit", temperatureLimit.toDouble()).put("humidityLimit", humidityLimit.toDouble())
-        .put("nominalVoltage", nominalVoltage.toDouble()).put("voltageTolerance", voltageTolerance.toDouble())
         .put("simulationRunning", simulationRunning).put("offlineDemo", offlineDemo)
         .put("enabledChannels", JSONArray(enabledChannels.map { it.name }))
         .toString()
@@ -570,13 +541,13 @@ class DemoStore {
             json.getDouble(key).toFloat().also { require(it.isFinite()) }
         val savedReadings = root.getJSONArray("readings").objects().map {
             Reading(it.getLong("time"), optionalFloat(it, "temperature"),
-                optionalFloat(it, "humidity"), optionalFloat(it, "voltage"),
+                optionalFloat(it, "humidity"),
                 it.optString("deviceId").takeIf { id -> id in demoPresets.map { preset -> preset.deviceId } } ?: "demo_sala01")
         }.also { require(it.isNotEmpty() && it.size <= 300) }
         val savedLive = if (version >= 2) root.getJSONArray("liveReadings").objects().map {
             val id = it.getString("deviceId").also { id -> require(id.matches(Regex("[A-Za-z0-9_-]{1,40}"))) }
             Reading(it.getLong("time"), optionalFloat(it, "temperature"), optionalFloat(it, "humidity"),
-                optionalFloat(it, "voltage"), id)
+                id)
         }.also { require(it.size <= 1_920) } else emptyList()
         val savedSeen = if (version >= 2) root.getJSONObject("lastSeen").let { seen ->
             seen.keys().asSequence().associateWith { id ->
@@ -585,7 +556,7 @@ class DemoStore {
             }.also { require(it.size <= 32) }
         } else emptyMap()
         val selected = if (version >= 2 && !root.isNull("selectedDeviceId")) root.getString("selectedDeviceId") else null
-        val savedEvents = root.getJSONArray("events").objects().map {
+        val savedEvents = root.getJSONArray("events").objects().filterNot { it.optString("metric") == "VOLTAGE" }.map {
             AlertEvent(id = it.getString("id"), time = it.getLong("time"),
                 metric = if (it.isNull("metric")) null else Metric.valueOf(it.getString("metric")),
                 title = it.getString("title"), detail = it.getString("detail"),
@@ -596,32 +567,27 @@ class DemoStore {
         }.also { require(it.size <= 500) }
         val savedContacts = root.getJSONArray("contacts").objects().map {
             DemoContact(id = it.getString("id"), name = it.getString("name"), role = it.getString("role"),
-                metrics = it.getJSONArray("metrics").strings().map(Metric::valueOf).toSet(),
+                metrics = it.getJSONArray("metrics").strings().filterNot { it == "VOLTAGE" }.map(Metric::valueOf).toSet(),
                 channels = it.getJSONArray("channels").strings().map(Channel::valueOf).toSet(),
                 active = it.getBoolean("active"), phone = it.optString("phone"), email = it.optString("email"))
         }
         val temperature = root.getDouble("temperatureLimit").toFloat().also { require(it in 20f..35f) }
         val humidity = root.getDouble("humidityLimit").toFloat().also { require(it in 40f..90f) }
-        val nominal = root.getDouble("nominalVoltage").toFloat().also { require(it in 100f..250f) }
-        val tolerance = root.getDouble("voltageTolerance").toFloat().also { require(it in 2f..20f) }
         val savedProfiles = if (version >= 3) root.getJSONArray("environments").objects().map { item ->
             EnvironmentProfile(item.getString("deviceId"), item.getString("name"), item.getString("icon"),
                 item.getDouble("temperatureMin").toFloat(), item.getDouble("temperatureMax").toFloat(),
                 item.getDouble("humidityMin").toFloat(), item.getDouble("humidityMax").toFloat(),
-                item.getDouble("voltageMin").toFloat(), item.getDouble("voltageMax").toFloat(),
                 item.optBoolean("favorite", false),
                 item.optBoolean("isTestPoint", item.getString("deviceId") == EnvironmentProfile.TEST_POINT_ID),
                 item.optString("doorType", "electric"), item.optString("guardStaffId"),
                 item.optString("doorState", "closed"), item.optLong("doorStateAt", 0L)).validated()
         } else savedSeen.keys.map { id -> EnvironmentProfile(id, id, temperatureMax = temperature,
-            humidityMax = humidity, voltageMin = nominal * (1 - tolerance / 100),
-            voltageMax = nominal * (1 + tolerance / 100),
+            humidityMax = humidity,
             isTestPoint = id == EnvironmentProfile.TEST_POINT_ID).validated() }
         val savedDemoProfiles = if (version >= 5) root.getJSONArray("demoEnvironments").objects().map { item ->
             EnvironmentProfile(item.getString("deviceId"), item.getString("name"), item.getString("icon"),
                 item.getDouble("temperatureMin").toFloat(), item.getDouble("temperatureMax").toFloat(),
                 item.getDouble("humidityMin").toFloat(), item.getDouble("humidityMax").toFloat(),
-                item.getDouble("voltageMin").toFloat(), item.getDouble("voltageMax").toFloat(),
                 item.optBoolean("favorite", false)).validated()
         }.also { require(it.map { profile -> profile.deviceId }.toSet() == demoPresets.map { it.deviceId }.toSet()) }
             else demoPresets
@@ -652,7 +618,7 @@ class DemoStore {
         } else emptyList()
         val savedDemoId = root.optString("selectedDemoId", "demo_sala01").takeIf { it in demoPresets.map { preset -> preset.deviceId } }
             ?: "demo_sala01"
-        val savedViolations = if (root.has("activeViolations")) root.getJSONArray("activeViolations").strings().also { entries ->
+        val savedViolations = if (root.has("activeViolations")) root.getJSONArray("activeViolations").strings().filterNot { it.split(':').getOrNull(2) == "VOLTAGE" }.also { entries ->
             require(entries.size <= 111)
             entries.forEach { value ->
                 val parts = value.split(':')
@@ -694,7 +660,6 @@ class DemoStore {
         enabledChannels.clear(); enabledChannels.addAll(channels.distinct())
         tick = savedTick
         temperatureLimit = temperature; humidityLimit = humidity
-        nominalVoltage = nominal; voltageTolerance = tolerance
         simulationRunning = false; offlineDemo = false
     }
 

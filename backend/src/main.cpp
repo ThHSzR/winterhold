@@ -12,7 +12,6 @@
 
 namespace {
 constexpr uint8_t TIPO_DHT = DHT22;
-constexpr unsigned long JANELA_AMOSTRAGEM_TENSAO_MS = 200;
 constexpr unsigned long INTERVALO_RECONEXAO_WIFI_MS = 10000;
 constexpr unsigned long INTERVALO_RECONEXAO_MQTT_MS = 5000;
 constexpr uint16_t TAMANHO_BUFFER_MQTT = 512;
@@ -39,31 +38,6 @@ unsigned long ultimaLeituraDht = 0;
 unsigned long ultimaTentativaWifi = 0;
 unsigned long ultimaTentativaMqtt = 0;
 
-float lerTensaoRms() {
-  const unsigned long inicioAmostragem = millis();
-  double soma = 0.0;
-  double somaQuadrados = 0.0;
-  uint32_t quantidadeAmostras = 0;
-
-  while (millis() - inicioAmostragem < JANELA_AMOSTRAGEM_TENSAO_MS) {
-    // O ADC do ESP8266 retorna valores brutos de 10 bits. A conversao final
-    // para a tensao da rede e feita pelo fator de calibracao do ZMPT101B.
-    const float tensaoAmostra = static_cast<float>(analogRead(ZMPT_PIN));
-    soma += tensaoAmostra;
-    somaQuadrados += tensaoAmostra * tensaoAmostra;
-    ++quantidadeAmostras;
-    delay(1);
-  }
-
-  if (quantidadeAmostras == 0 || ZMPT_CALIBRATION <= 0.0f) {
-    return NAN;
-  }
-
-  const double media = soma / quantidadeAmostras;
-  const double variancia = (somaQuadrados / quantidadeAmostras) - (media * media);
-  const float tensaoRmsSensor = sqrtf(static_cast<float>(fmax(variancia, 0.0)));
-  return tensaoRmsSensor * ZMPT_CALIBRATION;
-}
 
 void publicarPresenca() {
   char mensagem[96];
@@ -86,10 +60,8 @@ void publicarRele() {
 }
 
 void publicarLeitura() {
-  const float tensao = lerTensaoRms();
   char temperaturaJson[16] = "null";
   char umidadeJson[16] = "null";
-  char tensaoJson[16] = "null";
   if (isfinite(temperatura)) {
     snprintf(temperaturaJson, sizeof(temperaturaJson), "%.2f", temperatura);
   }
@@ -97,9 +69,6 @@ void publicarLeitura() {
     snprintf(umidadeJson, sizeof(umidadeJson), "%.2f", umidade);
   }
 
-  if (isfinite(tensao)) {
-    snprintf(tensaoJson, sizeof(tensaoJson), "%.2f", tensao);
-  }
 
   char horarioJson[25] = "null";
   const time_t agora = time(nullptr);
@@ -112,9 +81,9 @@ void publicarLeitura() {
   char mensagemJson[256];
   snprintf(mensagemJson, sizeof(mensagemJson),
            "{\"device_id\":\"%s\",\"timestamp\":%s,"
-           "\"temperatura_c\":%s,\"umidade_pct\":%s,\"tensao_rms_v\":%s,"
+           "\"temperatura_c\":%s,\"umidade_pct\":%s,"
            "\"rele\":\"%s\"}",
-           DEVICE_ID, horarioJson, temperaturaJson, umidadeJson, tensaoJson,
+           DEVICE_ID, horarioJson, temperaturaJson, umidadeJson,
            estadoRele == HIGH ? "HIGH" : "LOW");
 
   if (clienteMqtt.publish(topicoLeituras, mensagemJson)) {

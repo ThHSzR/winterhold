@@ -133,8 +133,7 @@ class SecurityDeliveryIntegrationTest {
             var expected = 0
             store.demoEnvironments.values.toList().forEach { profile ->
                 fun reading(temperature: Float) = request("/api/v1/action", action("type" to "setDemoReading", "id" to profile.deviceId,
-                    "temperature" to temperature, "humidity" to (profile.humidityMin + profile.humidityMax) / 2,
-                    "voltage" to (profile.voltageMin + profile.voltageMax) / 2))
+                    "temperature" to temperature, "humidity" to (profile.humidityMin + profile.humidityMax) / 2))
                 reading((profile.temperatureMin + profile.temperatureMax) / 2)
                 // Existing demo incidents can normalize first. Count only deliveries after a fresh breach.
                 await { messages.size >= expected }

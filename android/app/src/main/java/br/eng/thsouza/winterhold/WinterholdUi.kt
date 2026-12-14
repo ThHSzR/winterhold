@@ -517,7 +517,6 @@ private fun MetricIcon(metric: Metric, tint: Color = Ice) {
     val icon = when (metric) {
         Metric.TEMPERATURE -> Icons.Outlined.Thermostat
         Metric.HUMIDITY -> Icons.Outlined.WaterDrop
-        Metric.VOLTAGE -> Icons.Outlined.Bolt
     }
     Icon(icon, contentDescription = metric.label, tint = tint)
 }
@@ -606,9 +605,6 @@ private fun HomeScreen(store: DemoStore, modifier: Modifier,
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Box(Modifier.weight(1f)) {
                     MetricTile(Metric.HUMIDITY, latest.humidity, store.selectedEnvironment?.let { "${it.humidityMin.toInt()}–${it.humidityMax.toInt()}%" } ?: "Limite ${store.humidityLimit.toInt()}%")
-                }
-                Box(Modifier.weight(1f)) {
-                    MetricTile(Metric.VOLTAGE, latest.voltage, store.selectedEnvironment?.let { "${it.voltageMin.toInt()}–${it.voltageMax.toInt()} V" } ?: "Nominal ${store.nominalVoltage.toInt()} V")
                 }
             }
         }
@@ -1167,7 +1163,7 @@ private fun EnvironmentsScreen(store: DemoStore, modifier: Modifier) {
                 }
                 StatusPill(if (!store.liveMode) "DEMO" else if (store.lastSeen[profile.deviceId]?.let { store.now - it in 0..15_000L } == true) "ONLINE" else "SEM SINAL",
                     if (!store.liveMode || store.lastSeen[profile.deviceId]?.let { store.now - it in 0..15_000L } == true) Ice else Red)
-                Text("${profile.temperatureMin.toInt()}–${profile.temperatureMax.toInt()} °C  ·  ${profile.humidityMin.toInt()}–${profile.humidityMax.toInt()}%  ·  ${profile.voltageMin.toInt()}–${profile.voltageMax.toInt()} V", color = Muted, fontSize = 12.sp)
+                Text("${profile.temperatureMin.toInt()}–${profile.temperatureMax.toInt()} °C  ·  ${profile.humidityMin.toInt()}–${profile.humidityMax.toInt()}%", color = Muted, fontSize = 12.sp)
                 if (DemoCentral.currentUserRole != "student") {
                     Text("${if (profile.doorType == "electric") "Porta elétrica" else "Porta não elétrica"} · responsável " +
                         (guard?.name ?: "não atribuído") +
@@ -1206,16 +1202,13 @@ private fun EnvironmentsScreen(store: DemoStore, modifier: Modifier) {
 private fun DemoReadingEditor(store: DemoStore) {
     var temperature by remember(store.selectedDemoId) { mutableStateOf(store.latest.temperature?.toString() ?: "22") }
     var humidity by remember(store.selectedDemoId) { mutableStateOf(store.latest.humidity?.toString() ?: "50") }
-    var voltage by remember(store.selectedDemoId) { mutableStateOf(store.latest.voltage?.toString() ?: "220") }
     var feedback by remember { mutableStateOf("") }
     PanelCard { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Definir leitura · ${store.selectedEnvironment?.name}", fontWeight = FontWeight.Bold)
         OutlinedTextField(temperature, { temperature = it }, label = { Text("Temperatura °C") }, singleLine = true)
         OutlinedTextField(humidity, { humidity = it }, label = { Text("Umidade %") }, singleLine = true)
-        OutlinedTextField(voltage, { voltage = it }, label = { Text("Tensão V") }, singleLine = true)
         Button(onClick = { runCatching { store.setDemoReading(store.selectedDemoId,
-            temperature.replace(',', '.').toFloat(), humidity.replace(',', '.').toFloat(),
-            voltage.replace(',', '.').toFloat()) }.onSuccess { feedback = "Leitura fictícia atualizada" }
+            temperature.replace(',', '.').toFloat(), humidity.replace(',', '.').toFloat()) }.onSuccess { feedback = "Leitura fictícia atualizada" }
             .onFailure { feedback = it.message.orEmpty() } }) { Text("Aplicar leitura") }
         if (feedback.isNotEmpty()) Text(feedback, color = Amber)
     } }
@@ -1393,8 +1386,6 @@ private fun EnvironmentEditor(profile: EnvironmentProfile?, staffUsers: List<Web
     var temperatureMax by remember(profile?.deviceId) { mutableStateOf((profile?.temperatureMax ?: 26f).toString()) }
     var humidityMin by remember(profile?.deviceId) { mutableStateOf((profile?.humidityMin ?: 30f).toString()) }
     var humidityMax by remember(profile?.deviceId) { mutableStateOf((profile?.humidityMax ?: 70f).toString()) }
-    var voltageMin by remember(profile?.deviceId) { mutableStateOf((profile?.voltageMin ?: 198f).toString()) }
-    var voltageMax by remember(profile?.deviceId) { mutableStateOf((profile?.voltageMax ?: 242f).toString()) }
     var doorType by remember(profile?.deviceId) { mutableStateOf(profile?.doorType ?: "electric") }
     var guardStaffId by remember(profile?.deviceId) { mutableStateOf(profile?.guardStaffId.orEmpty()) }
     var error by remember(profile?.deviceId) { mutableStateOf<String?>(null) }
@@ -1438,7 +1429,6 @@ private fun EnvironmentEditor(profile: EnvironmentProfile?, staffUsers: List<Web
                 }
                 range("Temperatura", "°C", temperatureMin, { temperatureMin = it }, temperatureMax, { temperatureMax = it })
                 range("Umidade", "%", humidityMin, { humidityMin = it }, humidityMax, { humidityMax = it })
-                range("Tensão", "V", voltageMin, { voltageMin = it }, voltageMax, { voltageMax = it })
                 error?.let { Text(it, color = Red, fontSize = 12.sp) }
             }
         },
@@ -1452,7 +1442,7 @@ private fun EnvironmentEditor(profile: EnvironmentProfile?, staffUsers: List<Web
                 }
                 EnvironmentProfile(id, name.trim(), icon,
                     number(temperatureMin), number(temperatureMax), number(humidityMin),
-                    number(humidityMax), number(voltageMin), number(voltageMax),
+                    number(humidityMax),
                     favorite = profile?.favorite ?: false,
                     isTestPoint = profile?.isTestPoint ?: (id == EnvironmentProfile.TEST_POINT_ID),
                     doorType = doorType, guardStaffId = guardStaffId,

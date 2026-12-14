@@ -85,7 +85,7 @@ class CentralIntegrationTest {
         val connectBody = field("MQTT") + byteArrayOf(4, 0xC2.toByte(), 0, 30) +
             field("ci-esp") + field("winterhold") + field(DemoCentral.mqttSecret)
         require(connectBody.size < 128)
-        val payload = """{"device_id":"ci-esp","timestamp":null,"temperatura_c":31.5,"umidade_pct":55,"tensao_rms_v":null}""".toByteArray()
+        val payload = """{"device_id":"ci-esp","timestamp":null,"temperatura_c":31.5,"umidade_pct":55}""".toByteArray()
         val publishBody = field("winterhold/ci-esp/leituras") + payload
         val length = ByteArrayOutputStream().apply {
             var remaining = publishBody.size
@@ -243,7 +243,7 @@ class CentralIntegrationTest {
                 awaitCondition { DemoCentral.testRelayStates["ci-esp"]?.first == "LOW" }
 
                 val readingTopic = "winterhold/ci-esp/leituras"
-                val reading = """{"device_id":"ci-esp","timestamp":null,"temperatura_c":24.0,"umidade_pct":50.0,"tensao_rms_v":null,"rele":"LOW"}""".toByteArray()
+                val reading = """{"device_id":"ci-esp","timestamp":null,"temperatura_c":24.0,"umidade_pct":50.0,"rele":"LOW"}""".toByteArray()
                 publishMqttTopic(publisher, readingTopic, reading)
                 readMqttPacket(subscriber)
                 awaitCondition {
@@ -317,7 +317,7 @@ class CentralIntegrationTest {
             users.edit(staff.id, staff.name, staff.username, "staff", "+5511999999999")
             staffId = staff.id
         }
-        val environment = """{"type":"saveEnvironment","environment":{"id":"ci-esp","name":"Laboratório","icon":"lab","doorType":"electric","guardStaffId":"$staffId","limits":{"temperatureMin":18,"temperatureMax":25,"humidityMin":30,"humidityMax":70,"voltageMin":198,"voltageMax":242}}}"""
+        val environment = """{"type":"saveEnvironment","environment":{"id":"ci-esp","name":"Laboratório","icon":"lab","doorType":"electric","guardStaffId":"$staffId","limits":{"temperatureMin":18,"temperatureMax":25,"humidityMin":30,"humidityMax":70}}}"""
         assertEquals(200, request("/api/v1/action", environment).first)
         assertEquals(400, request("/api/v1/action", environment.replace("\"temperatureMin\":18", "\"temperatureMin\":30")).first)
         publishMqttSample()
@@ -336,7 +336,7 @@ class CentralIntegrationTest {
         assertEquals(0, demo.getJSONArray("physicalTests").length())
         assertTrue(demo.isNull("relayControl"))
         assertEquals(200, request("/api/v1/action", """{"type":"running","value":false}""").first)
-        val reading = """{"type":"setDemoReading","id":"demo_servidores","temperature":30,"humidity":40,"voltage":220}"""
+        val reading = """{"type":"setDemoReading","id":"demo_servidores","temperature":30,"humidity":40}"""
         assertEquals(200, request("/api/v1/action", reading).first)
         val serverRoom = JSONObject(request("/api/v1/action", """{"type":"selectedDevice","value":"demo_servidores"}""").second)
         assertEquals(30.0, serverRoom.getJSONArray("samples").getJSONObject(0).getDouble("temperature"), 0.01)
@@ -356,16 +356,16 @@ class CentralIntegrationTest {
         // Stop closes the listening socket and disables automatic startup.
         instrumentation.runOnMainSync { CentralService.stop(context) }
         awaitCondition { !CentralService.isEnabled(context) && runCatching { request("/healthz") }.isFailure }
-        instrumentation.runOnMainSync { DemoCentral.store.nominalVoltage = 230f }
+        instrumentation.runOnMainSync { DemoCentral.store.humidityLimit = 75f }
         awaitCondition {
-            JSONObject(File(context.filesDir, "demo-state.json").readText()).getInt("nominalVoltage") == 230
+            JSONObject(File(context.filesDir, "demo-state.json").readText()).getInt("humidityLimit") == 75
         }
         val reopened = instrumentation.startActivitySync(Intent(context, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         awaitCondition { request("/healthz").first == 200 }
         val state = JSONObject(request("/api/v1/action", """{"type":"mode","value":"esp"}""").second)
         assertEquals(29, state.getJSONObject("limits").getInt("temperature"))
-        assertEquals(230, state.getJSONObject("limits").getInt("nominalVoltage"))
+        assertEquals(75, state.getJSONObject("limits").getInt("humidity"))
         assertEquals("Laboratório", state.getJSONArray("devices").getJSONObject(0).getString("name"))
         assertFalse(state.getBoolean("running"))
         assertEquals(400, request("/api/v1/action", """{"type":"limit","key":"temperature","value":900}""").first)

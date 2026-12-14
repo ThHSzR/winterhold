@@ -32,13 +32,13 @@ test('web shows separate environment identity and bounds without injecting names
       doorType: 'electric', guardName: 'Vigia', guardPhone: '+5511999999999',
       doorState: 'open', doorStateAt: 123_456,
       isTestPoint: false,
-      limits: { temperatureMin: 19, temperatureMax: 24, humidityMin: 35, humidityMax: 65, voltageMin: 205, voltageMax: 235 } },
+      limits: { temperatureMin: 19, temperatureMax: 24, humidityMin: 35, humidityMax: 65 } },
       { id: 'sala-02', name: 'Sala 02', icon: 'classroom', online: false,
       isTestPoint: false,
-      limits: { temperatureMin: 18, temperatureMax: 30, humidityMin: 30, humidityMax: 70, voltageMin: 198, voltageMax: 242 } },
+      limits: { temperatureMin: 18, temperatureMax: 30, humidityMin: 30, humidityMax: 70 } },
       { id: 'sala-01', name: 'Ponto de testes', icon: 'lab', online: false,
       isTestPoint: true,
-      limits: { temperatureMin: 18, temperatureMax: 26, humidityMin: 30, humidityMax: 70, voltageMin: 198, voltageMax: 242 } }];
+      limits: { temperatureMin: 18, temperatureMax: 26, humidityMin: 30, humidityMax: 70 } }];
     ({ overview: overview(), environments: environmentsPage() });`, context);
   const roleViews = vm.runInContext(`
     state.selectedDeviceId = 'lab-01';
@@ -64,7 +64,7 @@ test('web shows separate environment identity and bounds without injecting names
   assert.match(result.overview, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
   assert.doesNotMatch(result.overview, /<script>alert\(1\)<\/script>/);
   assert.match(result.overview, /19,0–24,0 °C/);
-  assert.match(result.environments, /205,0–235,0 V/);
+  assert.doesNotMatch(result.environments, /Tensão/);
   assert.match(result.environments, /Sala 02/);
   assert.match(result.environments, /responsável: Vigia/);
   assert.match(result.environments, /WhatsApp \+5511999999999/);

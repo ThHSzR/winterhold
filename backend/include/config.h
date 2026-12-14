@@ -12,8 +12,6 @@ constexpr char DEVICE_ID[] = "sala-01";
 constexpr char MQTT_TOPIC_PREFIX[] = "winterhold";
 
 constexpr uint8_t DHT_PIN = 4;
-constexpr uint8_t ZMPT_PIN = A0;
-constexpr float ZMPT_CALIBRATION = 0.0f;
 constexpr uint8_t PIR_PIN = 12;
 constexpr uint8_t IR_RECEIVER_PIN = 14;
 constexpr uint8_t RELAY_PIN = 13;
