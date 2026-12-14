@@ -287,7 +287,7 @@ class CentralIntegrationTest {
         assertEquals(400, request("/api/v1/action", environment.replace("\"temperatureMin\":18", "\"temperatureMin\":30")).first)
         publishMqttSample()
         awaitCondition {
-            JSONObject(request("/api/v1/state").second).getJSONArray("devices").length() > 0
+            JSONObject(request("/api/v1/state").second).getJSONArray("samples").length() > 0
         }
         val liveState = JSONObject(request("/api/v1/action", """{"type":"mode","value":"esp"}""").second)
         assertEquals("ci-esp", liveState.getString("selectedDeviceId"))
