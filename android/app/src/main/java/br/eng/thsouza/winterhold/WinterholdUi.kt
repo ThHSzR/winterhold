@@ -246,7 +246,8 @@ fun WinterholdApp(store: DemoStore = remember { DemoStore() }) {
 @Composable
 private fun PhysicalTestsScreen(store: DemoStore, modifier: Modifier) {
     val deviceIds = (store.environments.keys + DemoCentral.testPresence.keys +
-        DemoCentral.testIrSignals.keys + DemoCentral.testRelayStates.keys)
+        DemoCentral.testIrSignals.keys + DemoCentral.testRelayStates.keys + store.learnedIrSignals.keys +
+        store.acRemotes.keys + DemoCentral.supportedAcProtocols.keys)
         .distinct().sortedBy { store.environments[it]?.name ?: it }
     var selectedId by remember { mutableStateOf<String?>(null) }
     val deviceId = selectedId?.takeIf { id -> id in deviceIds }
@@ -256,6 +257,7 @@ private fun PhysicalTestsScreen(store: DemoStore, modifier: Modifier) {
     val latest = deviceId?.let { id -> store.liveReadings.firstOrNull { it.deviceId == id } }
     val presence = deviceId?.let(DemoCentral.testPresence::get)
     val signal = deviceId?.let(DemoCentral.testIrSignals::get)
+    val learnedIr = deviceId?.let(store.learnedIrSignals::get)
     val relay = deviceId?.let(DemoCentral.testRelayStates::get)
     val relayConfirmed = deviceId?.let { DemoCentral.canToggleTestRelay(it) } == true
 
@@ -308,20 +310,20 @@ private fun PhysicalTestsScreen(store: DemoStore, modifier: Modifier) {
                 PanelCard {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Ar-condicionado COOLIX", fontWeight = FontWeight.Bold,
+                            Text("Ar-condicionado ${DemoCentral.acProtocolFor(deviceId)}", fontWeight = FontWeight.Bold,
                                 modifier = Modifier.weight(1f))
-                            StatusPill(if (DemoCentral.testAcPower) "LIGADO" else "DESLIGADO",
-                                if (DemoCentral.testAcPower) Ice else Muted)
+                            StatusPill(if (DemoCentral.acPowerFor(deviceId)) "LIGADO" else "DESLIGADO",
+                                if (DemoCentral.acPowerFor(deviceId)) Ice else Muted)
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
                                 onClick = { DemoCentral.sendTestAc(deviceId, true) },
-                                enabled = deviceId != null && DemoCentral.canSendTestIr(deviceId),
+                                enabled = deviceId != null && DemoCentral.canControlAc(deviceId),
                                 modifier = Modifier.weight(1f)
                             ) { Text("Ligar") }
                             OutlinedButton(
                                 onClick = { DemoCentral.sendTestAc(deviceId, false) },
-                                enabled = deviceId != null && DemoCentral.canSendTestIr(deviceId),
+                                enabled = deviceId != null && DemoCentral.canControlAc(deviceId),
                                 modifier = Modifier.weight(1f)
                             ) { Text("Desligar") }
                         }
@@ -331,25 +333,25 @@ private fun PhysicalTestsScreen(store: DemoStore, modifier: Modifier) {
                         ) {
                             OutlinedButton(
                                 onClick = {
-                                    val next = (DemoCentral.testAcTemperature - 1).coerceIn(17, 30)
+                                    val next = (DemoCentral.acTemperatureFor(deviceId) - 1).coerceIn(17, 30)
                                     DemoCentral.sendTestAc(deviceId, true, next)
                                 },
-                                enabled = deviceId != null && DemoCentral.canSendTestIr(deviceId)
+                                enabled = deviceId != null && DemoCentral.canControlAc(deviceId)
                             ) { Text("−") }
-                            Text("${DemoCentral.testAcTemperature} °C",
+                            Text("${DemoCentral.acTemperatureFor(deviceId)} °C",
                                 modifier = Modifier.weight(1f),
                                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                                 fontWeight = FontWeight.Bold)
                             OutlinedButton(
                                 onClick = {
-                                    val next = (DemoCentral.testAcTemperature + 1).coerceIn(17, 30)
+                                    val next = (DemoCentral.acTemperatureFor(deviceId) + 1).coerceIn(17, 30)
                                     DemoCentral.sendTestAc(deviceId, true, next)
                                 },
-                                enabled = deviceId != null && DemoCentral.canSendTestIr(deviceId)
+                                enabled = deviceId != null && DemoCentral.canControlAc(deviceId)
                             ) { Text("+") }
                         }
-                        Text(DemoCentral.testAcStatus, color = Muted, fontSize = 12.sp)
-                        Text("COOLIX · 24 bits · sem repetição extra",
+                        Text(DemoCentral.acStatusFor(deviceId), color = Muted, fontSize = 12.sp)
+                        Text("Protocolo: ${DemoCentral.acProtocolFor(deviceId)}",
                             color = Muted, fontSize = 11.sp)
                     }
                 }
@@ -404,6 +406,39 @@ private fun PhysicalTestsScreen(store: DemoStore, modifier: Modifier) {
                                 }
                             }
                         }
+                        signal?.replayProblem?.let {
+                            Text(it, color = Amber, fontSize = 12.sp)
+                        }
+                        Text("Aponte o controle original, pressione um botão e grave o sinal recebido. Uma nova gravação substitui o sinal salvo deste dispositivo.",
+                            color = Muted, fontSize = 12.sp)
+                        Button(
+                            onClick = { signal?.let { DemoCentral.learnLastIr(deviceId, it.receivedAt, DemoCentral.currentUserRole) } },
+                            enabled = store.liveMode && signal != null && signal.replayProblem == null &&
+                                DemoCentral.currentUserRole == "admin",
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("Usar protocolo recebido") }
+                        if (learnedIr != null) {
+                            Text("Sinal gravado: ${learnedIr.protocol} · ${learnedIr.bits} bits",
+                                color = Ice, fontSize = 12.sp)
+                            SelectionContainer {
+                                Text(learnedIr.code, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+                            }
+                            Text("Capturado às ${timeOf(learnedIr.receivedAt)} · salvo neste celular",
+                                color = Muted, fontSize = 11.sp)
+                        } else {
+                            Text("Nenhum sinal gravado para este dispositivo.", color = Muted, fontSize = 12.sp)
+                        }
+                        Button(
+                            onClick = { DemoCentral.sendLearnedIr(deviceId, DemoCentral.currentUserRole) },
+                            enabled = DemoCentral.currentUserRole == "admin" && DemoCentral.canSendLearnedIr(deviceId),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(if (DemoCentral.learnedIrPending[deviceId] == true) "Enviando…" else "Enviar sinal gravado")
+                        }
+                        AcProtocolSetup(deviceId)
+                        DemoCentral.learnedIrStatuses[deviceId]?.let {
+                            Text(it, color = Muted, fontSize = 12.sp)
+                        }
                     }
                 }
             }
@@ -443,6 +478,56 @@ private fun PhysicalTestsScreen(store: DemoStore, modifier: Modifier) {
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun AcProtocolSetup(deviceId: String) {
+    val protocols = DemoCentral.supportedAcProtocols[deviceId].orEmpty()
+    val candidate = DemoCentral.acCandidateFor(deviceId)
+    val learning = DemoCentral.learningIr[deviceId] == true
+    val pending = DemoCentral.acRemotePending(deviceId)
+    val ready = DemoCentral.store.liveMode && protocols.isNotEmpty() &&
+        DemoCentral.canSendTestIr(deviceId) && DemoCentral.currentUserRole == "admin"
+    var showSearch by remember(deviceId) { mutableStateOf(false) }
+    var model by remember(deviceId, candidate?.protocol) { mutableStateOf((candidate?.model ?: 1).toString()) }
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        HorizontalDivider()
+        Text("Configurar protocolo do ar", fontWeight = FontWeight.Bold)
+        Text(DemoCentral.store.acRemotes[deviceId]?.let { "Em uso no sistema: ${it.protocol} · modelo ${it.model}" }
+            ?: "Aprenda com o controle original ou busque o protocolo que faz o ar responder.",
+            color = Muted, fontSize = 12.sp)
+        Button(onClick = { DemoCentral.beginIrLearning(deviceId, DemoCentral.currentUserRole) },
+            enabled = ready && !learning && !pending, modifier = Modifier.fillMaxWidth()) {
+            Text(if (learning) "Aguardando controle original…" else "Aprender com controle original")
+        }
+        OutlinedButton(onClick = { showSearch = !showSearch }, modifier = Modifier.fillMaxWidth()) {
+            Text(if (showSearch) "Fechar busca" else "Buscar protocolo sem o controle")
+        }
+        if (protocols.isEmpty()) Text("Aguardando a lista de protocolos do ESP. Esta configuração exige o firmware atualizado.",
+            color = Amber, fontSize = 12.sp)
+        if (showSearch && candidate != null) {
+            Text("${protocols.indexOf(candidate.protocol) + 1}/${protocols.size} · ${candidate.protocol}",
+                color = Ice, fontWeight = FontWeight.Bold)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { DemoCentral.stepAcProtocol(deviceId, -1, DemoCentral.currentUserRole) },
+                    enabled = ready && !pending, modifier = Modifier.weight(1f)) { Text("Anterior") }
+                OutlinedButton(onClick = { DemoCentral.stepAcProtocol(deviceId, 1, DemoCentral.currentUserRole) },
+                    enabled = ready && !pending, modifier = Modifier.weight(1f)) { Text("Próximo") }
+            }
+            OutlinedTextField(value = model, onValueChange = { model = it },
+                label = { Text("Modelo do controle (-1 = padrão)") }, singleLine = true,
+                modifier = Modifier.fillMaxWidth())
+            Button(onClick = { model.toIntOrNull()?.let { DemoCentral.testAcProtocol(deviceId, it, DemoCentral.currentUserRole) } },
+                enabled = ready && !pending && model.toIntOrNull()?.let { it in -1..255 } == true,
+                modifier = Modifier.fillMaxWidth()) { Text(if (pending) "Aguardando emissão…" else "Testar: ligar a 25 °C") }
+            Button(onClick = { DemoCentral.confirmAcProtocol(deviceId, candidate.protocol, candidate.model, DemoCentral.currentUserRole) },
+                enabled = ready && !pending && DemoCentral.testedAcCandidates[deviceId] == candidate &&
+                    model.toIntOrNull() == candidate.model,
+                modifier = Modifier.fillMaxWidth()) { Text("O ar respondeu — usar este protocolo") }
+        }
+        Text("O protocolo salvo passa a ser usado pelos botões e automações existentes deste ambiente.",
+            color = Muted, fontSize = 12.sp)
     }
 }
 
@@ -624,7 +709,7 @@ private fun HomeScreen(store: DemoStore, modifier: Modifier,
         item { SectionTitle("Eventos recentes", "Ver todos", onAlerts) }
         items(store.events.filter { if (store.liveMode) !it.simulated && it.deviceId == store.selectedDeviceId else it.simulated && it.deviceId == store.selectedDemoId }
             .take(2), key = { it.id }) { event -> EventCard(event, store, compact = true) }
-        item { Text("A saída do relé depende da montagem e da polaridade do módulo. Os comandos IR usam o protocolo COOLIX de 24 bits.",
+        item { Text("A saída do relé depende da montagem e da polaridade do módulo. O protocolo IR é configurado na aba Testes.",
             color = Muted, fontSize = 11.sp) }
     }
 }
@@ -635,7 +720,7 @@ private fun AirConditionerControls(store: DemoStore) {
     val deviceId = store.selectedDeviceId
     val relay = deviceId?.let(DemoCentral.testRelayStates::get)
     val relayConfirmed = deviceId?.let { DemoCentral.canToggleTestRelay(it) } == true
-    val irAvailable = deviceId?.let { DemoCentral.canSendTestIr(it) } == true
+    val irAvailable = deviceId?.let { DemoCentral.canControlAc(it) } == true
 
     PanelCard {
         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -697,7 +782,7 @@ private fun AirConditionerControls(store: DemoStore) {
                 modifier = Modifier.fillMaxWidth()
             ) { Text("Enviar ${targetTemperature.toInt()} °C por IR") }
             Text(DemoCentral.testAcStatus, color = Muted, fontSize = 12.sp)
-            Text("COOLIX · 24 bits · sem repetição extra",
+            Text("Protocolo: ${DemoCentral.acProtocolFor(deviceId)}",
                 color = Muted, fontSize = 12.sp)
         }
     }

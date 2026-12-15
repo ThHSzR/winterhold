@@ -18,6 +18,7 @@ const pages = {
 };
 const mainPages = ['inicio', 'ambientes', 'testes', 'alertas', 'historico'];
 let physicalDeviceId = null;
+const protocolSearchDevices = new Set();
 let metric = 'temperature';
 let alertFilter = 'all';
 let acPreviewTemperature = 25;
@@ -172,13 +173,13 @@ function roomOverview(selected) {
   const roomId = state.selectedDeviceId || '';
   const room = selected || {};
   const control = state.relayControl || {};
-  const air = `<section class="card card-pad"><h2>Ar-condicionado COOLIX</h2>
+  const air = `<section class="card card-pad"><h2>Ar-condicionado ${escapeHtml(control.acProtocol || 'COOLIX')}</h2>
     <div class="chip-row"><button class="btn" data-action="set-ac-power" data-id="${escapeHtml(roomId)}" data-power="true" ${control.irAvailable ? '' : 'disabled'}>Ligar</button>
     <button class="btn ghost" data-action="set-ac-power" data-id="${escapeHtml(roomId)}" data-power="false" ${control.irAvailable ? '' : 'disabled'}>Desligar</button></div>
     <label class="form-field">Temperatura desejada: <output id="ac-temperature-value">${control.acTemperature ?? 25} °C</output>
     <input type="range" min="17" max="30" step="1" value="${control.acTemperature ?? 25}" data-action="ac-temperature-preview" aria-label="Temperatura desejada"></label>
     <button class="btn secondary" data-action="set-ac-temperature-preview" data-id="${escapeHtml(roomId)}" ${control.irAvailable ? '' : 'disabled'}>Enviar temperatura</button>
-    <p>COOLIX · 24 bits · sem repetição extra</p><p role="status">${escapeHtml(control.acStatus || 'Aguardando comando')}</p></section>`;
+    <p>${acProtocolDescription(control)}</p><p role="status">${escapeHtml(control.acStatus || 'Aguardando comando')}</p></section>`;
   const door = ['admin', 'professor', 'staff'].includes(state.role)
     ? roomDoorCard(room, true) : '';
   const schedules = ['admin', 'professor'].includes(state.role)
@@ -271,11 +272,11 @@ function overview() {
       <p>Último sinal IR: ${state.relayControl?.ir ? `${escapeHtml(state.relayControl.ir.protocol)} · ${state.relayControl.ir.bits} bits · ${escapeHtml(state.relayControl.ir.code)}${state.relayControl.ir.repeat ? ' · repetição' : ''}` : 'indisponível'}</p>
       <button class="btn" data-action="toggle-relay" data-id="${escapeHtml(state.relayControl?.deviceId ?? '')}" ${state.relayControl?.available ? '' : 'disabled'}>${state.relayControl?.state === 'HIGH' ? 'Definir saída LOW' : 'Definir saída HIGH'}</button>
       <p>${escapeHtml(state.relayControl?.status || 'O relé exige telemetria e estado recentes. A polaridade depende da montagem.')}</p>
-      <h2>Ar-condicionado COOLIX</h2>
+      <h2>Ar-condicionado ${escapeHtml(state.relayControl?.acProtocol || 'COOLIX')}</h2>
       <div class="chip-row"><button class="btn" data-action="set-ac-power" data-id="${escapeHtml(state.relayControl?.deviceId ?? '')}" data-power="true" ${state.relayControl?.irAvailable ? '' : 'disabled'}>Ligar IR</button><button class="btn ghost" data-action="set-ac-power" data-id="${escapeHtml(state.relayControl?.deviceId ?? '')}" data-power="false" ${state.relayControl?.irAvailable ? '' : 'disabled'}>Desligar IR</button></div>
       <label class="form-field">Temperatura <input type="range" min="17" max="30" step="1" value="${state.relayControl?.acTemperature ?? 25}" data-action="ac-temperature-preview" aria-label="Temperatura desejada"></label>
       <button class="btn secondary" data-action="set-ac-temperature-preview" data-id="${escapeHtml(state.relayControl?.deviceId ?? '')}" ${state.relayControl?.irAvailable ? '' : 'disabled'}>Enviar temperatura por IR</button>
-      <p>${escapeHtml(state.relayControl?.acStatus || 'COOLIX · 24 bits · sem repetição extra')}</p>
+      <p>${escapeHtml(state.relayControl?.acStatus || `Protocolo: ${state.relayControl?.acProtocol || 'COOLIX'}`)}</p>
     </section>${roomDoorCard(selected, true)}` : ''}
     <div class="home-quick"><a class="btn secondary" href="#ambientes">Gerenciar ambientes →</a><a class="btn ghost" href="#alertas">Alertas abertos: ${state.events.filter(item => !item.resolved && item.simulated !== live).length}</a></div>
     <div class="below-grid">
@@ -304,6 +305,47 @@ function metricCard(key, value, hint) {
     <div class="metric-value">${decimal(value)} <span>${METRICS[key].unit}</span></div>
     <div class="metric-card-foot"><span>${hint}</span><span class="tiny-line">${chart(state.samples.slice(0, 12).map(s => s[key]), true)}</span></div></section>`;
 }
+function acProtocolDescription(control) {
+  return control.acConfigured || (control.acProtocol && control.acProtocol !== 'COOLIX')
+    ? `Protocolo configurado: ${escapeHtml(control.acProtocol)}`
+    : 'COOLIX · 24 bits · sem repetição extra';
+}
+function acProtocolSetup(device) {
+  const protocols = device.acProtocols || [];
+  const candidate = device.acCandidate;
+  const ready = state.role === 'admin' && state.mode === 'esp' && state.mqttAvailable && protocols.length > 0;
+  const pending = device.acRemotePending;
+  const searching = protocolSearchDevices.has(device.deviceId);
+  const id = escapeHtml(device.deviceId);
+  const formId = `ac-protocol-form-${id}`;
+  return `<hr><h3>Configurar protocolo do ar</h3>
+    <p>${device.acConfigured ? `Em uso no sistema: <strong>${escapeHtml(device.acProtocol)}</strong>` : 'Aprenda com o controle original ou busque o protocolo que faz o ar responder.'}</p>
+    <button type="button" class="btn" data-action="begin-ir-learning" data-id="${id}" ${ready && !device.learningIr && !pending ? '' : 'disabled'}>${device.learningIr ? 'Aguardando controle original…' : 'Aprender com controle original'}</button>
+    <button type="button" class="btn secondary" data-action="toggle-protocol-search" data-id="${id}">${searching ? 'Fechar busca' : 'Buscar protocolo sem o controle'}</button>
+    ${protocols.length ? '' : '<p>Aguardando a lista de protocolos do ESP. Esta configuração exige o firmware atualizado.</p>'}
+    ${searching && candidate ? `<form id="${formId}" data-device-id="${id}">
+      <p><strong>${protocols.indexOf(candidate.protocol) + 1}/${protocols.length} · ${escapeHtml(candidate.protocol)}</strong></p>
+      <div class="chip-row"><button type="button" class="btn secondary" data-action="step-ac-protocol" data-id="${id}" data-direction="-1" ${ready && !pending ? '' : 'disabled'}>Anterior</button><button type="button" class="btn secondary" data-action="step-ac-protocol" data-id="${id}" data-direction="1" ${ready && !pending ? '' : 'disabled'}>Próximo</button></div>
+      <label class="form-field">Modelo do controle (-1 = padrão)<input name="model" type="number" min="-1" max="255" step="1" required value="${escapeHtml(candidate.model)}"></label>
+      <button type="button" class="btn" data-action="test-ac-protocol" data-id="${id}" ${ready && !pending ? '' : 'disabled'}>${pending ? 'Aguardando emissão…' : 'Testar: ligar a 25 °C'}</button>
+      <button type="button" class="btn secondary" data-action="confirm-ac-protocol" data-id="${id}" data-protocol="${escapeHtml(candidate.protocol)}" ${ready && !pending && device.acCandidateTested ? '' : 'disabled'}>O ar respondeu — usar este protocolo</button>
+    </form>` : ''}
+    <p>O protocolo salvo passa a ser usado pelos botões e automações existentes deste ambiente.</p>`;
+}
+function learnedIrControls(device, stamp) {
+  const signal = device.ir;
+  const saved = device.learnedIr;
+  const admin = state.role === 'admin' && state.mode === 'esp';
+  const canLearn = admin && signal?.replayable;
+  const canSend = admin && device.learnedIrAvailable && state.mqttAvailable && !device.learnedIrPending;
+  return `${signal?.replayProblem ? `<p>${escapeHtml(signal.replayProblem)}</p>` : ''}
+    <p>Aponte o controle original, pressione um botão e grave o sinal recebido. Uma nova gravação substitui o sinal salvo deste dispositivo.</p>
+    <button class="btn secondary" data-action="learn-last-ir" data-id="${escapeHtml(device.deviceId)}" data-received-at="${escapeHtml(signal?.receivedAt ?? '')}" ${canLearn ? '' : 'disabled'}>Usar protocolo recebido</button>
+    ${saved ? `<p><strong>Sinal gravado: ${escapeHtml(saved.protocol)} · ${escapeHtml(saved.bits)} bits</strong></p><p class="ir-code">${escapeHtml(saved.code)}</p><p>Capturado: ${escapeHtml(stamp(saved.receivedAt))} · salvo no celular</p>` : '<p>Nenhum sinal gravado para este dispositivo.</p>'}
+    <button class="btn" data-action="send-learned-ir" data-id="${escapeHtml(device.deviceId)}" ${canSend ? '' : 'disabled'}>${device.learnedIrPending ? 'Enviando…' : 'Enviar sinal gravado'}</button>
+    ${acProtocolSetup(device)}
+    <p role="status">${escapeHtml(device.learnedIrStatus || '')}</p>`;
+}
 function physicalTestsPage() {
   const heading = pageHead('BANCADA / DIAGNÓSTICO', 'Testes físicos', 'Sensores, receptor IR e relé via MQTT');
   if (backend !== 'android' || state.mode !== 'esp') {
@@ -324,8 +366,8 @@ function physicalTestsPage() {
     <div class="settings-grid">
       <section class="card settings-card"><h2>Temperatura e umidade</h2><p>${decimal(selected.temperature)} °C · ${decimal(selected.humidity)}%</p><p>Última amostra: ${escapeHtml(stamp(selected.lastSeen))}</p></section>
       <section class="card settings-card"><h2>Sensor de presença</h2><p>${selected.presence == null ? 'Aguardando estado' : selected.presence ? 'Presença detectada' : 'Sem presença'}</p><p>Última alteração recebida: ${escapeHtml(stamp(selected.presenceAt))}</p><p>Estado recebido do sensor; não é uma nova medição a cada atualização da página.</p></section>
-      <section class="card settings-card"><h2>Último sinal IR</h2>${ir ? `<dl><dt>Protocolo</dt><dd>${escapeHtml(ir.protocol)}</dd><dt>Tamanho</dt><dd>${escapeHtml(ir.bits)} bits</dd><dt>Repetição</dt><dd>${ir.repeat ? 'Sim' : 'Não'}</dd><dt>Valor / estado hexadecimal</dt><dd class="ir-code">${escapeHtml(ir.code)}</dd></dl><p>Recebido: ${escapeHtml(stamp(ir.receivedAt))}</p>` : '<p>Aguardando sinal do controle no receptor IR.</p>'}</section>
-      <section class="card settings-card"><h2>Ar-condicionado COOLIX</h2><p>Estado do controle: ${selected.acPower ? 'ligado' : 'desligado'} · ${selected.acTemperature ?? 25} °C</p><div class="chip-row"><button class="btn" data-action="set-ac-power" data-id="${escapeHtml(selected.deviceId)}" data-power="true" ${irReady ? '' : 'disabled'}>Ligar</button><button class="btn ghost" data-action="set-ac-power" data-id="${escapeHtml(selected.deviceId)}" data-power="false" ${irReady ? '' : 'disabled'}>Desligar</button></div><div class="chip-row"><button class="btn secondary" data-action="set-ac-temperature" data-id="${escapeHtml(selected.deviceId)}" data-temperature="${Math.max(17, (selected.acTemperature ?? 25) - 1)}" ${irReady ? '' : 'disabled'}>−</button><strong>${selected.acTemperature ?? 25} °C</strong><button class="btn secondary" data-action="set-ac-temperature" data-id="${escapeHtml(selected.deviceId)}" data-temperature="${Math.min(30, (selected.acTemperature ?? 25) + 1)}" ${irReady ? '' : 'disabled'}>+</button></div><p role="status">${escapeHtml(selected.acStatus || 'Aguardando comando')}</p><p>COOLIX · 24 bits · sem repetição extra</p></section>
+      <section class="card settings-card"><h2>Último sinal IR</h2>${ir ? `<dl><dt>Protocolo</dt><dd>${escapeHtml(ir.protocol)}</dd><dt>Tamanho</dt><dd>${escapeHtml(ir.bits)} bits</dd><dt>Repetição</dt><dd>${ir.repeat ? 'Sim' : 'Não'}</dd><dt>Valor / estado hexadecimal</dt><dd class="ir-code">${escapeHtml(ir.code)}</dd></dl><p>Recebido: ${escapeHtml(stamp(ir.receivedAt))}</p>` : '<p>Aguardando sinal do controle no receptor IR.</p>'}${learnedIrControls(selected, stamp)}</section>
+      <section class="card settings-card"><h2>Ar-condicionado ${escapeHtml(selected.acProtocol || 'COOLIX')}</h2><p>Estado do controle: ${selected.acPower ? 'ligado' : 'desligado'} · ${selected.acTemperature ?? 25} °C</p><div class="chip-row"><button class="btn" data-action="set-ac-power" data-id="${escapeHtml(selected.deviceId)}" data-power="true" ${irReady ? '' : 'disabled'}>Ligar</button><button class="btn ghost" data-action="set-ac-power" data-id="${escapeHtml(selected.deviceId)}" data-power="false" ${irReady ? '' : 'disabled'}>Desligar</button></div><div class="chip-row"><button class="btn secondary" data-action="set-ac-temperature" data-id="${escapeHtml(selected.deviceId)}" data-temperature="${Math.max(17, (selected.acTemperature ?? 25) - 1)}" ${irReady ? '' : 'disabled'}>−</button><strong>${selected.acTemperature ?? 25} °C</strong><button class="btn secondary" data-action="set-ac-temperature" data-id="${escapeHtml(selected.deviceId)}" data-temperature="${Math.min(30, (selected.acTemperature ?? 25) + 1)}" ${irReady ? '' : 'disabled'}>+</button></div><p role="status">${escapeHtml(selected.acStatus || 'Aguardando comando')}</p><p>${acProtocolDescription(selected)}</p></section>
       <section class="card settings-card"><h2>Relé</h2><p>Último nível informado: ${escapeHtml(selected.state ?? 'indisponível')}</p><p>Última confirmação: ${escapeHtml(stamp(selected.relayAt))}</p><button class="btn" data-action="toggle-relay" data-id="${escapeHtml(selected.deviceId)}" ${relayReady ? '' : 'disabled'}>${selected.pending ? 'Aguardando confirmação' : selected.state === 'HIGH' ? 'Definir saída LOW' : 'Definir saída HIGH'}</button><p role="status">${escapeHtml(selected.status || 'O comando exige estado do relé e telemetria recentes.')}</p><p>HIGH/LOW indica o nível informado pelo ESP, não o estado físico da carga. A polaridade depende da montagem.</p></section>
     </div>`;
 }
@@ -642,6 +684,39 @@ document.addEventListener('click', async e => {
   }
   if (action === 'remove-ac-schedule') {
     await sendAction({ type: 'removeAcSchedule', scheduleId: target.dataset.id }, () => {});
+    return;
+  }
+  if (action === 'toggle-protocol-search') {
+    if (protocolSearchDevices.has(target.dataset.id)) protocolSearchDevices.delete(target.dataset.id);
+    else protocolSearchDevices.add(target.dataset.id);
+    render(); return;
+  }
+  if (['begin-ir-learning', 'step-ac-protocol', 'test-ac-protocol', 'confirm-ac-protocol'].includes(action)) {
+    if (backend !== 'android' || state.mode !== 'esp' || state.role !== 'admin') return;
+    const id = target.dataset.id;
+    let payload;
+    if (action === 'begin-ir-learning') payload = { type: 'beginIrLearning', id };
+    else if (action === 'step-ac-protocol') payload = { type: 'stepAcProtocol', id, direction: Number(target.dataset.direction) };
+    else {
+      const form = target.closest('form');
+      if (!form?.reportValidity()) return;
+      const model = Number(new FormData(form).get('model'));
+      payload = action === 'test-ac-protocol' ? { type: 'testAcProtocol', id, model }
+        : { type: 'confirmAcProtocol', id, protocol: target.dataset.protocol, model };
+    }
+    await sendAction(payload, () => {}, `ac-protocol-form-${id}`);
+    return;
+  }
+  if (action === 'learn-last-ir') {
+    if (backend === 'android' && state.mode === 'esp' && state.role === 'admin') {
+      await sendAction({ type: 'learnLastIr', id: target.dataset.id, receivedAt: Number(target.dataset.receivedAt) }, () => {});
+    }
+    return;
+  }
+  if (action === 'send-learned-ir') {
+    if (backend === 'android' && state.mode === 'esp' && state.role === 'admin') {
+      await sendAction({ type: 'sendLearnedIr', id: target.dataset.id }, () => {});
+    }
     return;
   }
   if (action === 'set-ac-power') {

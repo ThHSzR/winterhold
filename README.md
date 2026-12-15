@@ -51,7 +51,7 @@ O firmware atual utiliza `ESP8266WiFi.h` e o ambiente PlatformIO `nodemcuv2`. A 
 | HC-SR501 | GPIO 12 / D6 | Presença por movimento. |
 | Receptor IR | GPIO 14 / D5 | Decodificação de controles remotos. |
 | Relé | GPIO 13 / D7 | Saída digital HIGH/LOW. |
-| Emissor IR | GPIO 5 / D1 | Comandos de ar-condicionado COOLIX. |
+| Emissor IR | GPIO 5 / D1 | Comandos no protocolo de ar configurado para o ambiente. |
 
 A montagem deve respeitar a alimentação e a faixa de entrada da placa utilizada. Use driver/transistor no emissor IR e no acionamento quando necessário. O GPIO não deve ser ligado diretamente à rede elétrica. A proteção e o isolamento da montagem elétrica precisam de verificação em bancada; o software não atesta segurança elétrica.
 
@@ -121,9 +121,28 @@ Início destaca favoritos e a sala selecionada. Histórico mantém a janela de a
 
 ### Comando manual
 
-Alunos, professores, staff e admin podem ligar/desligar e definir temperatura de **17 a 30 °C**. A central envia COOLIX de 24 bits, sem repetição adicional, em `winterhold/<id>/ir/enviar`. A interface bloqueia IR no modo demo. O receptor IR pode identificar outros protocolos; isso não significa que o controle de ar da interface os implemente.
+Alunos, professores, staff e admin podem ligar/desligar e definir temperatura de **17 a 30 °C**. O protocolo configurado para cada ambiente é usado pelo mesmo caminho de envio dos botões, agendas e desligamento por ausência. A interface bloqueia IR no modo demo. Ambientes ainda não configurados preservam o envio COOLIX legado de 24 bits, sem repetição extra.
+
+Para configurar, entre como admin em **Testes → Sinal do controle de ar → Configurar protocolo do ar**:
+
+1. **Com o controle original:** toque em **Aprender com controle original** e pressione um botão apontando para o receptor em até 30 segundos. Um comando completo reconhecido grava a captura e configura o protocolo suportado. Quando o firmware decodifica o estado comum do ar, também preserva modelo, temperatura, modo e ventilação para gerar os comandos seguintes. **Usar protocolo recebido** faz a mesma configuração a partir da captura já exibida.
+2. **Sem o controle original:** abra **Buscar protocolo sem o controle**, passe por **Anterior/Próximo** e use **Testar: ligar a 25 °C**. Ajuste o modelo do controle se necessário. Quando o ESP confirmar a emissão e o ar responder, toque em **O ar respondeu — usar este protocolo**. A busca só altera a configuração em uso após essa confirmação.
+
+Não é criado outro controle remoto: ligar/desligar, temperatura, agendas e desligamento automático passam a sintetizar os comandos no protocolo salvo. A configuração e a captura ficam persistidas no celular, separadamente por dispositivo, inclusive após reiniciar o app. Trocar de candidato na busca não emite sinais automaticamente.
+
+A lista de busca vem de `IRac::isProtocolSupported()` do firmware instalado. O aprendizado identifica protocolos implementados pela biblioteca; uma captura `UNKNOWN`, truncada ou composta apenas por repetição não fornece um conjunto novo de comandos. Protocolos somente decodificáveis podem ser inspecionados/repetidos, mas não são apresentados como controle completo de ar. As funções e os limites efetivos dependem do protocolo/modelo do aparelho. Atualize tanto o APK quanto o firmware para este fluxo.
+
+Comandos configurados usam o formato comum `kind: "ac"` em `winterhold/<id>/ir/enviar`; o firmware gera os bytes via `IRac`. A confirmação `ir/enviado` inclui o `request_id` e informa emissão ou rejeição pelo firmware; a central encerra a espera após 10 segundos sem confirmação. Isso não comprova recepção pelo ar. Repetições curtas não substituem a última captura completa e o receptor é suspenso durante a transmissão para evitar aprender o próprio sinal.
 
 O estado apresentado é o comando solicitado, mantido separadamente por ID de ambiente. Não há retorno físico de potência ou temperatura configurada do ar-condicionado. Um envio MQTT bem-sucedido não comprova que o aparelho recebeu o sinal IR. O modelo de ar precisa ser compatível e o emissor deve ter posicionamento adequado.
+
+Exemplo de comando gerado depois de configurar GREE (dados ilustrativos):
+
+```json
+{"kind":"ac","request_id":"pedido-1","protocol":"GREE","model":1,"power":true,"temperature":23,"mode":1,"fan":0,"swing":false,"swingHorizontal":false,"turbo":false,"quiet":false}
+```
+
+`mode` usa o enum comum IRac: 0 automático, 1 frio, 2 quente, 3 desumidificar e 4 ventilação. `fan` usa 0 automático, 1 mínimo, 2 baixo, 3 médio, 4 alto, 5 máximo e 6 médio-alto. A interface existente continua oferecendo suas operações habituais; os demais campos preservam a configuração decodificada.
 
 ### Agenda semanal
 
@@ -250,7 +269,9 @@ Reserve um IP para o Android no DHCP ou atualize `MQTT_HOST` quando o endereço 
 | --- | --- | --- |
 | `winterhold/<id>/leituras` | ESP → central | JSON de medidas, timestamp e relé. |
 | `winterhold/<id>/presenca` | ESP → central | JSON com `device_id` e `presence` booleano. |
-| `winterhold/<id>/ir/recebido` | ESP → central | Protocolo, bits, repetição e value/state hexadecimal. |
+| `winterhold/<id>/ir/recebido` | ESP → central | Protocolo, bits, repetição, overflow, value/state e estado comum `ac` quando decodificável. |
+| `winterhold/<id>/ir/protocolos` | ESP → central | Lista de protocolos IRac compilados, em blocos de até 8; `reset` inicia a lista ao conectar. |
+| `winterhold/<id>/ir/enviado` | ESP → central | Confirmação de emissão/rejeição com `device_id`, `request_id`, `ok` e erro opcional. |
 | `winterhold/<id>/rele/estado` | ESP → central | `HIGH` ou `LOW`. |
 | `winterhold/<id>/rele/set` | Central → ESP | `HIGH` ou `LOW`. |
 | `winterhold/<id>/ir/enviar` | Central → ESP | Comando IR JSON. |
@@ -399,7 +420,7 @@ Os guias de cada componente apontam para este README como referência funcional.
 | Login não entra | Use as contas locais da seção 4; reinicie a sessão após mudanças de usuário. |
 | Staff não aparece no cadastro | Deve estar ativo, ter perfil staff e telefone WhatsApp válido. |
 | Agenda recusada | Dias 1–6, fim posterior ao início e ausência de sobreposição na mesma sala. |
-| Ar não reage | Modo real, MQTT, inscrição do ESP, COOLIX compatível, driver e posicionamento IR. |
+| Ar não reage | Modo real, MQTT, inscrição do ESP, protocolo/modelo configurados em Testes, firmware atualizado, driver e posicionamento IR. |
 | Porta sem confirmação | Confira nível do relé e horário, sem inferir posição física da porta. |
 | SMTP 535 | Usuário completo, senha, acesso externo e senha de aplicativo do provedor. |
 | submitted sem recebimento | Verifique destino/provedor; submissão não é entrega final. |

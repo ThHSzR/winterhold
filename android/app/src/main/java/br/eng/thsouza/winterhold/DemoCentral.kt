@@ -42,6 +42,15 @@ object DemoCentral {
     private val mqttCommandExecutor = Executors.newSingleThreadExecutor()
     val testPresence = mutableStateMapOf<String, Pair<Boolean, Long>>()
     internal val testIrSignals = mutableStateMapOf<String, IrSignal>()
+    internal val learnedIrStatuses = mutableStateMapOf<String, String>()
+    internal val learnedIrPending = mutableStateMapOf<String, Boolean>()
+    internal val supportedAcProtocols = mutableStateMapOf<String, List<String>>()
+    internal val acCandidates = mutableStateMapOf<String, AcRemoteProfile>()
+    internal val testedAcCandidates = mutableStateMapOf<String, AcRemoteProfile>()
+    internal val learningIr = mutableStateMapOf<String, Boolean>()
+    private val irLearningSessions = mutableMapOf<String, String>()
+    private data class AcRequest(val id: String, val profile: AcRemoteProfile, val setup: Boolean)
+    private val pendingAcRequests = mutableStateMapOf<String, AcRequest>()
     val testRelayStates = mutableStateMapOf<String, Pair<String, Long>>()
     private val relayStateRequiredAfter = mutableStateMapOf<String, Long>()
     var testCommandStatus by mutableStateOf("")
@@ -67,8 +76,9 @@ object DemoCentral {
     private val acPowers = mutableStateMapOf<String, Boolean>()
     private val acTemperatures = mutableStateMapOf<String, Int>()
     private val acStatuses = mutableStateMapOf<String, String>()
-    fun acPowerFor(id: String?): Boolean = acPowers[id] ?: false
-    fun acTemperatureFor(id: String?): Int = acTemperatures[id] ?: 25
+    fun acPowerFor(id: String?): Boolean = acPowers[id] ?: store.acRemotes[id]?.power ?: false
+    fun acTemperatureFor(id: String?): Int = acTemperatures[id] ?: store.acRemotes[id]?.temperature ?: 25
+    fun acProtocolFor(id: String?): String = store.acRemotes[id]?.protocol ?: "COOLIX"
     fun acStatusFor(id: String?): String = acStatuses[id] ?: "Ar-condicionado aguardando comando"
     val testAcPower: Boolean get() = acPowerFor(store.selectedDeviceId)
     val testAcTemperature: Int get() = acTemperatureFor(store.selectedDeviceId)
@@ -463,6 +473,165 @@ object DemoCentral {
             store.liveMode &&
             deviceId.matches(Regex("[A-Za-z0-9_-]{1,40}"))
 
+    fun canControlAc(deviceId: String): Boolean = canSendTestIr(deviceId) &&
+        deviceId !in pendingAcRequests && (store.acRemotes[deviceId]?.let {
+            it.protocol in supportedAcProtocols[deviceId].orEmpty()
+        } ?: true)
+
+    internal fun recordTestIrSignal(signal: IrSignal) {
+        // A held button may emit only a repeat frame; keep the preceding full command.
+        if (!signal.repeat || testIrSignals[signal.deviceId] == null ||
+            testIrSignals[signal.deviceId]?.replayProblem != null)
+            testIrSignals[signal.deviceId] = signal
+        if (learningIr[signal.deviceId] == true && !signal.repeat && signal.replayProblem == null) {
+            learningIr[signal.deviceId] = false
+            learnLastIr(signal.deviceId, signal.receivedAt, "admin")
+        }
+    }
+
+    internal fun beginIrLearning(deviceId: String, role: String): Boolean = runCatching {
+        require(role == "admin" && canSendTestIr(deviceId)) { "Aprendizado exige admin, modo real e MQTT ativo" }
+        require(!supportedAcProtocols[deviceId].isNullOrEmpty()) { "Atualize/conecte o firmware para anunciar os protocolos de ar suportados" }
+        learningIr[deviceId] = true
+        val session = UUID.randomUUID().toString()
+        irLearningSessions[deviceId] = session
+        learnedIrStatuses[deviceId] = "Aguardando o controle original. Pressione um botão em até 30 segundos."
+        main.postDelayed({
+            if (learningIr[deviceId] == true && irLearningSessions[deviceId] == session) {
+                learningIr[deviceId] = false
+                learnedIrStatuses[deviceId] = "Nenhum comando completo recebido. Tente aprender novamente."
+            }
+        }, 30_000)
+    }.onFailure { learnedIrStatuses[deviceId] = it.message.orEmpty() }.isSuccess
+
+    internal fun learnLastIr(deviceId: String, receivedAt: Long, role: String): Boolean = runCatching {
+        require(role == "admin") { "Somente admin pode gravar sinais de teste" }
+        require(store.liveMode) { "Selecione o modo real para gravar sinais" }
+        val signal = requireNotNull(testIrSignals[deviceId]) { "Aguardando um sinal do controle original" }
+        require(signal.receivedAt == receivedAt) { "Um novo sinal chegou. Confira o código e grave novamente." }
+        store.learnIr(signal)
+        learningIr[deviceId] = false
+        val protocols = supportedAcProtocols[deviceId].orEmpty()
+        val decoded = signal.acRemote?.takeIf { it.protocol in protocols }
+        if (decoded != null || signal.protocol in protocols) {
+            val profile = decoded ?: AcRemoteProfile(signal.protocol, model = 1)
+            store.saveAcRemote(deviceId, profile)
+            acPowers[deviceId] = profile.power
+            acTemperatures[deviceId] = profile.temperature
+            acStatuses[deviceId] = "Protocolo ${profile.protocol} configurado para os controles e automações."
+            learnedIrStatuses[deviceId] = "Protocolo ${profile.protocol} aprendido e aplicado a todo o sistema."
+        } else {
+            learnedIrStatuses[deviceId] = "Sinal ${signal.protocol} gravado. O firmware não anunciou controle de ar para este protocolo; use a busca para configurar os demais comandos."
+        }
+        save()
+    }.onFailure {
+        learnedIrStatuses[deviceId] = it.message ?: "Não foi possível gravar o sinal."
+    }.isSuccess
+
+    internal fun canSendLearnedIr(deviceId: String): Boolean = canSendTestIr(deviceId) &&
+        store.learnedIrSignals[deviceId]?.replayProblem == null &&
+        deviceId in store.learnedIrSignals && learnedIrPending[deviceId] != true
+
+    internal fun sendLearnedIr(deviceId: String, role: String): Boolean = runCatching {
+        require(role == "admin") { "Somente admin pode enviar sinais de teste" }
+        require(canSendLearnedIr(deviceId)) { "Grave um sinal válido e conecte o ESP no modo real antes de enviar." }
+        val broker = requireNotNull(mqtt) { "MQTT indisponível" }
+        val command = store.learnedIrSignals.getValue(deviceId).command().toString().toByteArray(Charsets.UTF_8)
+        learnedIrPending[deviceId] = true
+        learnedIrStatuses[deviceId] = "Enviando sinal gravado para $deviceId…"
+        mqttCommandExecutor.execute {
+            val result = runCatching {
+                val clients = broker.publish("winterhold/$deviceId/ir/enviar", command)
+                require(clients > 0) { "Nenhum ESP inscrito para receber este sinal" }
+            }
+            main.post {
+                learnedIrPending[deviceId] = false
+                learnedIrStatuses[deviceId] = result.fold(
+                    { "Sinal gravado enviado ao ESP. Confira a resposta do aparelho." },
+                    { "Falha ao enviar sinal: ${it.message ?: "erro MQTT"}" })
+            }
+        }
+    }.onFailure {
+        learnedIrStatuses[deviceId] = it.message ?: "Não foi possível enviar o sinal."
+    }.isSuccess
+
+    internal fun acCandidateFor(deviceId: String): AcRemoteProfile? = acCandidates[deviceId]
+        ?: supportedAcProtocols[deviceId]?.firstOrNull()?.let { AcRemoteProfile(it, model = 1) }
+
+    internal fun stepAcProtocol(deviceId: String, direction: Int, role: String): Boolean = runCatching {
+        require(role == "admin" && store.liveMode) { "Configuração disponível somente para admin no modo real" }
+        require(direction == -1 || direction == 1) { "Direção inválida" }
+        require(deviceId !in pendingAcRequests) { "Aguarde a emissão do teste anterior" }
+        val protocols = supportedAcProtocols[deviceId].orEmpty()
+        require(protocols.isNotEmpty()) { "Aguardando lista de protocolos do firmware" }
+        val index = protocols.indexOf(acCandidateFor(deviceId)?.protocol).coerceAtLeast(0)
+        val next = (index + direction + protocols.size) % protocols.size
+        acCandidates[deviceId] = AcRemoteProfile(protocols[next], model = 1)
+        learnedIrStatuses[deviceId] = "Protocolo ${next + 1}/${protocols.size}: ${protocols[next]}. Teste e observe o ar."
+    }.onFailure { learnedIrStatuses[deviceId] = it.message.orEmpty() }.isSuccess
+
+    internal fun testAcProtocol(deviceId: String, model: Int, role: String): Boolean = runCatching {
+        require(role == "admin") { "Somente admin pode testar protocolos" }
+        val profile = requireNotNull(acCandidateFor(deviceId)) { "Aguardando protocolos do firmware" }
+            .copy(model = model, power = true, temperature = 25, mode = 1).validated()
+        acCandidates[deviceId] = profile
+        testedAcCandidates.remove(deviceId)
+        dispatchAcProfile(deviceId, profile, setup = true)
+    }.onFailure { learnedIrStatuses[deviceId] = it.message.orEmpty() }.isSuccess
+
+    internal fun confirmAcProtocol(deviceId: String, protocol: String, model: Int, role: String): Boolean = runCatching {
+        require(role == "admin" && store.liveMode) { "Somente admin pode configurar protocolos reais" }
+        val profile = requireNotNull(acCandidateFor(deviceId)) { "Selecione um protocolo" }
+        require(profile.protocol == protocol && profile.model == model && testedAcCandidates[deviceId] == profile) {
+            "Teste este protocolo/modelo e aguarde a emissão antes de confirmar que o ar respondeu."
+        }
+        require(deviceId !in pendingAcRequests) { "Aguarde a emissão do teste" }
+        store.saveAcRemote(deviceId, profile)
+        acPowers[deviceId] = profile.power
+        acTemperatures[deviceId] = profile.temperature
+        learnedIrStatuses[deviceId] = "Protocolo $protocol salvo para todos os controles e automações deste ambiente."
+        acStatuses[deviceId] = learnedIrStatuses.getValue(deviceId)
+        save()
+    }.onFailure { learnedIrStatuses[deviceId] = it.message.orEmpty() }.isSuccess
+
+    internal fun acRemotePending(deviceId: String): Boolean = deviceId in pendingAcRequests
+
+    private fun dispatchAcProfile(deviceId: String, profile: AcRemoteProfile, setup: Boolean = false) {
+        require(canSendTestIr(deviceId)) { "Emissão IR indisponível no modo atual" }
+        require(profile.protocol in supportedAcProtocols[deviceId].orEmpty()) { "O ESP não anunciou suporte ao protocolo ${profile.protocol}; conecte o firmware atualizado." }
+        require(deviceId !in pendingAcRequests) { "Aguarde a confirmação de emissão anterior" }
+        val broker = requireNotNull(mqtt)
+        val request = AcRequest(UUID.randomUUID().toString(), profile.validated(), setup)
+        pendingAcRequests[deviceId] = request
+        acStatuses[deviceId] = "Enviando ${profile.protocol}; aguardando emissão do ESP…"
+        if (setup) learnedIrStatuses[deviceId] = acStatuses.getValue(deviceId)
+        val command = profile.command(request.id).toString().toByteArray(Charsets.UTF_8)
+        mqttCommandExecutor.execute {
+            val result = runCatching {
+                require(broker.publish("winterhold/$deviceId/ir/enviar", command) > 0) { "Nenhum ESP inscrito para receber comandos" }
+            }
+            main.post {
+                if (result.isFailure) recordIrResult(deviceId, request.id, false, result.exceptionOrNull()?.message.orEmpty())
+            }
+        }
+        main.postDelayed({
+            if (pendingAcRequests[deviceId]?.id == request.id)
+                recordIrResult(deviceId, request.id, false, "O ESP não confirmou a emissão IR. Confira a conexão e o firmware.")
+        }, 10_000)
+    }
+
+    internal fun recordIrResult(deviceId: String, requestId: String, ok: Boolean, error: String) {
+        val request = pendingAcRequests[deviceId]?.takeIf { it.id == requestId } ?: return
+        pendingAcRequests.remove(deviceId)
+        val message = if (ok) "IR ${request.profile.protocol} emitido pelo ESP. Confira a resposta do ar."
+            else "Falha na emissão IR: $error"
+        acStatuses[deviceId] = message
+        if (request.setup) {
+            if (ok) testedAcCandidates[deviceId] = request.profile
+            learnedIrStatuses[deviceId] = message
+        }
+    }
+
     fun sendTestAc(deviceId: String, power: Boolean?, temperature: Int? = null) {
         require(deviceId.matches(Regex("[A-Za-z0-9_-]{1,40}")))
         if (Looper.myLooper() != Looper.getMainLooper()) {
@@ -476,6 +645,19 @@ object DemoCentral {
         }
         if (!store.liveMode) {
             acStatuses[deviceId] = "Comando IR bloqueado no modo demonstração."
+            return
+        }
+
+        store.acRemotes[deviceId]?.let { configured ->
+            val desired = configured.copy(power = power ?: configured.power,
+                temperature = temperature ?: configured.temperature)
+            runCatching {
+                dispatchAcProfile(deviceId, desired)
+                store.saveAcRemote(deviceId, desired)
+                acPowers[deviceId] = desired.power
+                acTemperatures[deviceId] = desired.temperature
+                save()
+            }.onFailure { acStatuses[deviceId] = it.message.orEmpty() }
             return
         }
 
@@ -633,9 +815,16 @@ object DemoCentral {
                     acPresenceGuard.observePresence(deviceId, detected, receivedAt)
                 }
             }, onIrSignal = { signal ->
-                main.post { testIrSignals[signal.deviceId] = signal }
+                main.post { recordTestIrSignal(signal) }
             }, onRelayState = { deviceId, state, receivedAt ->
                 main.post { recordRelayState(deviceId, state, receivedAt) }
+            }, onAcProtocols = { deviceId, protocols, reset ->
+                main.post {
+                    val current = if (reset) emptyList() else supportedAcProtocols[deviceId].orEmpty()
+                    supportedAcProtocols[deviceId] = (current + protocols).distinct().take(256)
+                }
+            }, onIrResult = { deviceId, requestId, ok, error ->
+                main.post { recordIrResult(deviceId, requestId, ok, error) }
             }).also { it.start() }
             mqttStatus = "Recebendo MQTT local (telemetria e comandos) na porta 1883"
         } catch (error: Exception) {
@@ -651,6 +840,10 @@ object DemoCentral {
         server = null
         mqtt?.stop()
         mqtt = null
+        supportedAcProtocols.clear()
+        pendingAcRequests.clear()
+        testedAcCandidates.clear()
+        learningIr.clear()
         mqttStatus = "MQTT parado"
         active = false
         urls = emptyList()
@@ -941,7 +1134,8 @@ internal class DemoHttpServer(
             .put("scheduleMigrationNotice", if (DemoCentral.can(role, "schedule")) store.scheduleMigrationNotice else "")
             .put("physicalTests", JSONArray(if (store.liveMode && role == "admin")
                 (store.environments.keys + DemoCentral.testPresence.keys + DemoCentral.testIrSignals.keys +
-                    DemoCentral.testRelayStates.keys).distinct().sorted().map { physicalTestSnapshot(it) }
+                    DemoCentral.testRelayStates.keys + store.learnedIrSignals.keys + store.acRemotes.keys +
+                    DemoCentral.supportedAcProtocols.keys).distinct().sorted().map { physicalTestSnapshot(it) }
                 else emptyList<JSONObject>()))
             .put("relayControl", store.selectedDeviceId?.takeIf { store.liveMode }?.let {
                 if (role == "admin") physicalTestSnapshot(it) else acControlSnapshot(it)
@@ -972,10 +1166,13 @@ internal class DemoHttpServer(
     // Include devices seen only through PIR/IR before their first valid sensor sample.
     private fun acControlSnapshot(id: String): JSONObject = JSONObject()
         .put("deviceId", id)
-        .put("irAvailable", DemoCentral.canSendTestIr(id))
+        .put("irAvailable", DemoCentral.canControlAc(id))
         .put("acPower", DemoCentral.acPowerFor(id))
         .put("acTemperature", DemoCentral.acTemperatureFor(id))
         .put("acStatus", DemoCentral.acStatusFor(id))
+        .put("acProtocol", DemoCentral.acProtocolFor(id))
+        .put("acConfigured", id in store.acRemotes)
+        .put("acRemotePending", DemoCentral.acRemotePending(id))
 
     private fun physicalTestSnapshot(id: String): JSONObject {
         val latest = store.liveReadings.firstOrNull { it.deviceId == id }
@@ -996,19 +1193,53 @@ internal class DemoHttpServer(
             .put("relayAt", DemoCentral.testRelayStates[id]?.second ?: JSONObject.NULL)
             .put("state", DemoCentral.testRelayStates[id]?.first ?: JSONObject.NULL)
             .put("available", DemoCentral.canToggleTestRelay(id))
-            .put("irAvailable", DemoCentral.canSendTestIr(id))
+            .put("irAvailable", DemoCentral.canControlAc(id))
             .put("acPower", DemoCentral.acPowerFor(id))
             .put("acTemperature", DemoCentral.acTemperatureFor(id))
             .put("acStatus", DemoCentral.acStatusFor(id))
+            .put("acProtocol", DemoCentral.acProtocolFor(id))
+            .put("acConfigured", id in store.acRemotes)
+            .put("acProtocols", JSONArray(DemoCentral.supportedAcProtocols[id].orEmpty()))
+            .put("acCandidate", DemoCentral.acCandidateFor(id)?.json() ?: JSONObject.NULL)
+            .put("acCandidateTested", DemoCentral.acCandidateFor(id)?.let {
+                DemoCentral.testedAcCandidates[id] == it
+            } ?: false)
+            .put("acRemotePending", DemoCentral.acRemotePending(id))
+            .put("learningIr", DemoCentral.learningIr[id] == true)
             .put("pending", DemoCentral.testCommandPending).put("status", DemoCentral.testCommandStatus)
             .put("presence", DemoCentral.testPresence[id]?.first ?: JSONObject.NULL)
-            .put("ir", DemoCentral.testIrSignals[id]?.let { signal -> JSONObject()
-                .put("protocol", signal.protocol).put("bits", signal.bits).put("code", signal.code)
-                .put("repeat", signal.repeat).put("receivedAt", signal.receivedAt) } ?: JSONObject.NULL)
+            .put("ir", DemoCentral.testIrSignals[id]?.json() ?: JSONObject.NULL)
+            .put("learnedIr", store.learnedIrSignals[id]?.json() ?: JSONObject.NULL)
+            .put("learnedIrAvailable", DemoCentral.canSendLearnedIr(id))
+            .put("learnedIrPending", DemoCentral.learnedIrPending[id] == true)
+            .put("learnedIrStatus", DemoCentral.learnedIrStatuses[id].orEmpty())
     }
 
     private fun applyAction(action: JSONObject, role: String, actor: WebUser? = null) {
         when (action.optString("type")) {
+            "beginIrLearning", "stepAcProtocol", "testAcProtocol", "confirmAcProtocol" -> {
+                val id = action.getString("id")
+                require(role == "admin") { "Somente admin pode configurar o protocolo do ar" }
+                val ok = when (action.getString("type")) {
+                    "beginIrLearning" -> DemoCentral.beginIrLearning(id, role)
+                    "stepAcProtocol" -> DemoCentral.stepAcProtocol(id, action.getInt("direction"), role)
+                    "testAcProtocol" -> DemoCentral.testAcProtocol(id, action.getInt("model"), role)
+                    else -> DemoCentral.confirmAcProtocol(id, action.getString("protocol"), action.getInt("model"), role)
+                }
+                require(ok) { DemoCentral.learnedIrStatuses[id].orEmpty() }
+            }
+            "learnLastIr" -> {
+                val id = action.getString("id")
+                require(role == "admin") { "Somente admin pode gravar sinais de teste" }
+                require(DemoCentral.learnLastIr(id, action.getLong("receivedAt"), role)) {
+                    DemoCentral.learnedIrStatuses[id].orEmpty()
+                }
+            }
+            "sendLearnedIr" -> {
+                val id = action.getString("id")
+                require(role == "admin") { "Somente admin pode enviar sinais de teste" }
+                require(DemoCentral.sendLearnedIr(id, role)) { DemoCentral.learnedIrStatuses[id].orEmpty() }
+            }
             "mode" -> { require(role == "admin") { "Somente admin pode trocar o modo" }
                 if (action.optString("value") == "demo") require(action.optBoolean("acknowledgeRealDelivery")) { "Confirme que o demo pode enviar mensagens reais" }; store.liveMode = when (action.getString("value")) {
                 "esp" -> true; "demo" -> false
@@ -1025,14 +1256,14 @@ internal class DemoHttpServer(
                 val id = action.getString("id")
                 require(DemoCentral.can(role, "air")) { "Seu perfil não pode controlar o ar" }
                 require(store.liveMode && id == store.selectedDeviceId) { "Selecione um dispositivo real" }
-                require(DemoCentral.canSendTestIr(id)) { "Emissão IR indisponível" }
+                require(DemoCentral.canControlAc(id)) { "Emissão IR indisponível ou aguardando confirmação" }
                 DemoCentral.sendTestAc(id, action.getBoolean("power"))
             }
             "setAcTemperature" -> {
                 val id = action.getString("id")
                 require(DemoCentral.can(role, "air")) { "Seu perfil não pode controlar o ar" }
                 require(store.liveMode && id == store.selectedDeviceId) { "Selecione um dispositivo real" }
-                require(DemoCentral.canSendTestIr(id)) { "Emissão IR indisponível" }
+                require(DemoCentral.canControlAc(id)) { "Emissão IR indisponível ou aguardando confirmação" }
                 DemoCentral.sendTestAc(id, true, action.getInt("temperature"))
             }
             "selectedDevice" -> {

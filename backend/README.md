@@ -12,12 +12,22 @@ O firmware suporta os tópicos:
 | --- | --- | --- |
 | `winterhold/<id>/leituras` | ESP → central | JSON com `device_id`, `timestamp`, `temperatura_c`, `umidade_pct` e `rele` (`HIGH`/`LOW`) para manter o estado sincronizado. |
 | `winterhold/<id>/presenca` | ESP → central | `{"device_id":"<id>","presence":true}` ou `false`; publicado ao conectar, nas mudanças de estado e junto à telemetria periódica. |
-| `winterhold/<id>/ir/recebido` | ESP → assinantes | JSON com `protocol`, `bits`, `repeat` e `value` hexadecimal ou `state` hexadecimal para protocolos de ar-condicionado. |
+| `winterhold/<id>/ir/recebido` | ESP → assinantes | JSON com `protocol`, `bits`, `repeat`, `overflow`, `value` ou `state` e `ac` quando o estado comum é decodificado. |
+| `winterhold/<id>/ir/protocolos` | ESP → central | Protocolos suportados pelo IRac compilado, em blocos de até 8, publicados ao conectar; `reset: true` inicia a lista. |
+| `winterhold/<id>/ir/enviado` | ESP → central | `device_id`, `request_id`, `ok` e `error` opcional para confirmar a emissão/rejeição. |
 | `winterhold/<id>/rele/set` | cliente → ESP | Texto `HIGH` ou `LOW`, aplicado diretamente ao GPIO do relé. |
 | `winterhold/<id>/rele/estado` | ESP → assinantes | Texto `HIGH` ou `LOW`, publicado após receber o comando. |
 | `winterhold/<id>/ir/enviar` | cliente → ESP | JSON `{"protocol":"NEC","bits":32,"value":"0x20DF10EF","repeat":0}`; para estado de ar-condicionado use `{"protocol":"PROTOCOLO","state":"HEX_BYTES"}`. |
 
-O acionamento manual do relé está disponível para admin na tela Testes do APK e da web em modo real. As operações de porta seguem as permissões e regras do manual principal. A interface mostra os níveis elétricos HIGH e LOW; a polaridade e o estado físico da carga dependem da montagem. O botão fica bloqueado sem estado e telemetria recentes ou enquanto aguarda confirmação. Os controles COOLIX permitem ligar, desligar e ajustar temperatura de 17 a 30 °C em 24 bits sem repetição extra.
+O acionamento manual do relé está disponível para admin na tela Testes do APK e da web em modo real. As operações de porta seguem as permissões e regras do manual principal. A interface mostra os níveis elétricos HIGH e LOW; a polaridade e o estado físico da carga dependem da montagem. O botão fica bloqueado sem estado e telemetria recentes ou enquanto aguarda confirmação. Os botões de ligar/desligar, temperatura, agendas e desligamento por ausência usam o protocolo configurado para o ambiente. Sem configuração, permanece o formato COOLIX legado. O aprendizado pelo controle original ou a busca passo a passo fica na seção de sinal de controle da aba Testes; a busca só substitui a configuração quando o usuário confirma que o ar respondeu.
+
+O firmware aceita também o comando comum IRac, gerado pela central a partir da configuração salva:
+
+```json
+{"kind":"ac","request_id":"pedido-1","protocol":"GREE","model":1,"power":true,"temperature":25,"mode":1,"fan":0,"swing":false,"swingHorizontal":false,"turbo":false,"quiet":false}
+```
+
+O intervalo aceito pelo comando comum é 16–32 °C; a interface existente mantém 17–30 °C e cada protocolo pode ajustar a temperatura aos limites próprios. A lista é enumerada com `IRac::isProtocolSupported`, sem prometer suporte a protocolos desconhecidos. O receptor é suspenso durante o envio e o estado comum decodificado do controle original mantém o contexto para comandos que usam alternância. O buffer MQTT é de 1024 bytes. A confirmação indica que o firmware executou a emissão; a resposta física do ar deve ser observada pelo usuário. Este recurso exige atualizar firmware e APK juntos.
 
 O broker aceita conexões MQTT 3.1.1 com usuário `winterhold` e a chave do APK. Use um cliente MQTT na mesma rede para publicar os comandos ou assinar os tópicos de presença e IR. O tráfego MQTT é TCP sem TLS; mantenha-o em uma rede confiável.
 

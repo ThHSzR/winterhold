@@ -1,6 +1,7 @@
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include <DHT.h>
+#include <IRac.h>
 #include <IRrecv.h>
 #include <IRsend.h>
 #include <IRutils.h>
@@ -14,10 +15,11 @@ namespace {
 constexpr uint8_t TIPO_DHT = DHT22;
 constexpr unsigned long INTERVALO_RECONEXAO_WIFI_MS = 10000;
 constexpr unsigned long INTERVALO_RECONEXAO_MQTT_MS = 5000;
-constexpr uint16_t TAMANHO_BUFFER_MQTT = 512;
+constexpr uint16_t TAMANHO_BUFFER_MQTT = 1024;
 
 DHT sensorTemperaturaUmidade(DHT_PIN, TIPO_DHT);
 IRsend emissorIr(IR_EMITTER_PIN);
+IRac controleAr(IR_EMITTER_PIN);
 IRrecv receptorIr(IR_RECEIVER_PIN, 1024, 50, true);
 decode_results resultadoIr;
 WiFiClient clienteRede;
@@ -28,6 +30,8 @@ char topicoIrRecebido[96];
 char topicoReleSet[96];
 char topicoReleEstado[96];
 char topicoIrEnviar[96];
+char topicoIrProtocolos[96];
+char topicoIrEnviado[96];
 float temperatura = NAN;
 float umidade = NAN;
 int estadoPresenca = LOW;
@@ -94,7 +98,11 @@ void publicarLeitura() {
 }
 
 void publicarJson(const char* topic, const JsonDocument& json) {
-  char mensagem[384];
+  char mensagem[768];
+  if (json.overflowed() || measureJson(json) >= sizeof(mensagem)) {
+    Serial.println("Mensagem IR rejeitada: buffer JSON insuficiente");
+    return;
+  }
   const size_t tamanho = serializeJson(json, mensagem, sizeof(mensagem));
   if (tamanho == 0 || !clienteMqtt.publish(topic, mensagem)) {
     Serial.printf("Falha ao publicar em %s\n", topic);
@@ -131,19 +139,64 @@ bool decodificarHex(const char* texto, uint8_t* destino, uint16_t maxBytes,
   return true;
 }
 
-void enviarComandoIr(const byte* payload, unsigned int tamanho) {
-  StaticJsonDocument<256> comando;
-  const DeserializationError erro = deserializeJson(comando, payload, tamanho);
-  if (erro) {
-    Serial.printf("Comando IR rejeitado: JSON invalido (%s)\n", erro.c_str());
-    return;
+// Enumerate the AC protocols actually compiled into IRac, in bounded MQTT chunks.
+void publicarProtocolosAr() {
+  StaticJsonDocument<512> mensagem;
+  mensagem["device_id"] = DEVICE_ID;
+  mensagem["reset"] = true;
+  JsonArray protocolos = mensagem.createNestedArray("protocols");
+  for (int i = 1; i <= kLastDecodeType; ++i) {
+    const auto protocolo = static_cast<decode_type_t>(i);
+    if (!IRac::isProtocolSupported(protocolo)) continue;
+    protocolos.add(typeToString(protocolo));
+    if (protocolos.size() == 8) {
+      publicarJson(topicoIrProtocolos, mensagem);
+      mensagem.clear();
+      mensagem["device_id"] = DEVICE_ID;
+      mensagem["reset"] = false;
+      protocolos = mensagem.createNestedArray("protocols");
+      yield();
+    }
   }
+  if (protocolos.size() > 0) publicarJson(topicoIrProtocolos, mensagem);
+}
 
+bool enviarControleAr(const JsonDocument& comando) {
+  const auto protocolo = strToDecodeType(comando["protocol"] | "");
+  if (!IRac::isProtocolSupported(protocolo)) return false;
+  if (!comando["power"].is<bool>() || !comando["temperature"].is<int>() ||
+      !comando["model"].is<int>() || !comando["mode"].is<int>() || !comando["fan"].is<int>()) return false;
+  const int graus = comando["temperature"];
+  const int modelo = comando["model"];
+  const int modo = comando["mode"];
+  const int ventilacao = comando["fan"];
+  if (graus < 16 || graus > 32 || modelo < -1 || modelo > 255 ||
+      modo < 0 || modo > 4 || ventilacao < 0 || ventilacao > 6) return false;
+  if (controleAr.next.protocol != protocolo || controleAr.next.model != modelo) {
+    IRac::initState(&controleAr.next);
+    controleAr.markAsSent();
+  }
+  controleAr.next.protocol = protocolo;
+  controleAr.next.model = modelo;
+  controleAr.next.power = comando["power"];
+  controleAr.next.celsius = true;
+  controleAr.next.degrees = graus;
+  controleAr.next.mode = static_cast<stdAc::opmode_t>(modo);
+  controleAr.next.fanspeed = static_cast<stdAc::fanspeed_t>(ventilacao);
+  controleAr.next.swingv = (comando["swing"] | false) ? stdAc::swingv_t::kAuto : stdAc::swingv_t::kOff;
+  controleAr.next.swingh = (comando["swingHorizontal"] | false) ? stdAc::swingh_t::kAuto : stdAc::swingh_t::kOff;
+  controleAr.next.turbo = comando["turbo"] | false;
+  controleAr.next.quiet = comando["quiet"] | false;
+  return controleAr.sendAc();
+}
+
+bool enviarComandoIr(const JsonDocument& comando) {
+  if (strcmp(comando["kind"] | "", "ac") == 0) return enviarControleAr(comando);
   const char* nomeProtocolo = comando["protocol"] | "";
   const decode_type_t protocolo = strToDecodeType(nomeProtocolo);
   if (protocolo == UNKNOWN) {
     Serial.println("Comando IR rejeitado: protocolo desconhecido");
-    return;
+    return false;
   }
 
   if (comando["state"].is<const char*>()) {
@@ -151,17 +204,17 @@ void enviarComandoIr(const byte* payload, unsigned int tamanho) {
     uint16_t bytesEstado = 0;
     if (!decodificarHex(comando["state"], estado, sizeof(estado), bytesEstado)) {
       Serial.println("Comando IR rejeitado: estado hexadecimal invalido");
-      return;
+      return false;
     }
     if (!emissorIr.send(protocolo, estado, bytesEstado)) {
       Serial.println("Comando IR rejeitado: estado nao suportado pelo protocolo");
-      return;
+      return false;
     }
   } else {
     const char* textoValor = comando["value"] | "";
     if (textoValor[0] == '\0' || textoValor[0] == '-') {
       Serial.println("Comando IR rejeitado: campo value invalido");
-      return;
+      return false;
     }
     char* fim = nullptr;
     const uint64_t valor = strtoull(textoValor, &fim, 0);
@@ -169,27 +222,49 @@ void enviarComandoIr(const byte* payload, unsigned int tamanho) {
     const uint16_t repeticoes = comando["repeat"] | 0;
     if (fim == textoValor || *fim != '\0' || bits == 0 || bits > 64 || repeticoes > 10) {
       Serial.println("Comando IR rejeitado: value/bits/repeat invalidos");
-      return;
+      return false;
     }
     if (protocolo == COOLIX) {
       if (bits != 24) {
         Serial.println("Comando IR rejeitado: COOLIX requer 24 bits");
-        return;
+        return false;
       }
       if (repeticoes != 0) {
         Serial.println("Comando IR rejeitado: COOLIX nao permite repeticao extra");
-        return;
+        return false;
       }
       emissorIr.sendCOOLIX(valor, 24, 0);
       Serial.printf("Comando IR enviado: COOLIX 24 bits sem repeticao extra\n");
-      return;
+      return true;
     }
     if (!emissorIr.send(protocolo, valor, bits, repeticoes)) {
       Serial.println("Comando IR rejeitado: value nao suportado pelo protocolo");
-      return;
+      return false;
     }
   }
   Serial.printf("Comando IR enviado: %s\n", nomeProtocolo);
+  return true;
+}
+
+
+void tratarComandoIr(const byte* payload, unsigned int tamanho) {
+  StaticJsonDocument<512> comando;
+  if (deserializeJson(comando, payload, tamanho)) {
+    Serial.println("Comando IR rejeitado: JSON invalido");
+    return;
+  }
+  // Do not learn our own transmission as a new original-remote command.
+  receptorIr.disableIRIn();
+  const bool enviado = enviarComandoIr(comando);
+  receptorIr.enableIRIn();
+  const char* pedido = comando["request_id"] | "";
+  if (strlen(pedido) == 0 || strlen(pedido) > 40) return;
+  StaticJsonDocument<256> resposta;
+  resposta["device_id"] = DEVICE_ID;
+  resposta["request_id"] = pedido;
+  resposta["ok"] = enviado;
+  if (!enviado) resposta["error"] = "Protocolo, modelo ou comando nao suportado pelo firmware";
+  publicarJson(topicoIrEnviado, resposta);
 }
 
 void receberComandoMqtt(char* topic, byte* payload, unsigned int tamanho) {
@@ -213,18 +288,19 @@ void receberComandoMqtt(char* topic, byte* payload, unsigned int tamanho) {
     return;
   }
   if (strcmp(topic, topicoIrEnviar) == 0) {
-    enviarComandoIr(payload, tamanho);
+    tratarComandoIr(payload, tamanho);
   }
 }
 
 void tratarRecepcaoIr() {
   if (!receptorIr.decode(&resultadoIr)) return;
 
-  StaticJsonDocument<384> mensagem;
+  StaticJsonDocument<768> mensagem;
   mensagem["device_id"] = DEVICE_ID;
   mensagem["protocol"] = typeToString(resultadoIr.decode_type);
   mensagem["bits"] = resultadoIr.bits;
   mensagem["repeat"] = resultadoIr.repeat;
+  mensagem["overflow"] = resultadoIr.overflow;
   if (hasACState(resultadoIr.decode_type)) {
     const uint16_t bytesEstado = min(
         static_cast<uint16_t>((resultadoIr.bits + 7) / 8),
@@ -232,6 +308,26 @@ void tratarRecepcaoIr() {
     mensagem["state"] = hexadecimal(resultadoIr.state, bytesEstado);
   } else {
     mensagem["value"] = String("0x") + uint64ToString(resultadoIr.value, HEX);
+  }
+  stdAc::state_t estadoAr;
+  const stdAc::state_t anterior = controleAr.getStatePrev();
+  const stdAc::state_t* anteriorValido = anterior.protocol == resultadoIr.decode_type ? &anterior : nullptr;
+  if (!resultadoIr.repeat && !resultadoIr.overflow &&
+      IRAcUtils::decodeToState(&resultadoIr, &estadoAr, anteriorValido)) {
+    JsonObject ar = mensagem.createNestedObject("ac");
+    ar["protocol"] = typeToString(estadoAr.protocol);
+    ar["model"] = estadoAr.model;
+    ar["power"] = estadoAr.power;
+    const float grausAr = estadoAr.celsius ? estadoAr.degrees : (estadoAr.degrees - 32) * 5 / 9;
+    ar["temperature"] = isfinite(grausAr) && grausAr >= 16 && grausAr <= 32 ? grausAr : 25;
+    ar["mode"] = estadoAr.mode == stdAc::opmode_t::kOff ? 1 : static_cast<int>(estadoAr.mode);
+    ar["fan"] = static_cast<int>(estadoAr.fanspeed);
+    ar["swing"] = estadoAr.swingv != stdAc::swingv_t::kOff;
+    ar["swingHorizontal"] = estadoAr.swingh != stdAc::swingh_t::kOff;
+    ar["turbo"] = estadoAr.turbo;
+    ar["quiet"] = estadoAr.quiet;
+    controleAr.next = estadoAr;
+    controleAr.markAsSent();
   }
   publicarJson(topicoIrRecebido, mensagem);
   receptorIr.resume();
@@ -263,6 +359,7 @@ void conectarMqtt() {
   Serial.println("Conectado ao broker MQTT local");
   clienteMqtt.subscribe(topicoReleSet);
   clienteMqtt.subscribe(topicoIrEnviar);
+  publicarProtocolosAr();
   publicarRele();
   presencaPublicada = false;
 }
@@ -288,6 +385,8 @@ void setup() {
   snprintf(topicoReleSet, sizeof(topicoReleSet), "%s/%s/rele/set", MQTT_TOPIC_PREFIX, DEVICE_ID);
   snprintf(topicoReleEstado, sizeof(topicoReleEstado), "%s/%s/rele/estado", MQTT_TOPIC_PREFIX, DEVICE_ID);
   snprintf(topicoIrEnviar, sizeof(topicoIrEnviar), "%s/%s/ir/enviar", MQTT_TOPIC_PREFIX, DEVICE_ID);
+  snprintf(topicoIrProtocolos, sizeof(topicoIrProtocolos), "%s/%s/ir/protocolos", MQTT_TOPIC_PREFIX, DEVICE_ID);
+  snprintf(topicoIrEnviado, sizeof(topicoIrEnviado), "%s/%s/ir/enviado", MQTT_TOPIC_PREFIX, DEVICE_ID);
   configTime(0, 0, "pool.ntp.org", "time.google.com");
 
   ultimaTentativaWifi = millis() - INTERVALO_RECONEXAO_WIFI_MS;

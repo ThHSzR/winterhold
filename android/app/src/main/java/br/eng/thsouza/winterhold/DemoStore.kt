@@ -175,6 +175,8 @@ class DemoStore {
     val liveReadings = mutableStateListOf<Reading>()
     val lastSeen = mutableStateMapOf<String, Long>()
     val environments = mutableStateMapOf<String, EnvironmentProfile>()
+    internal val learnedIrSignals = mutableStateMapOf<String, IrSignal>()
+    internal val acRemotes = mutableStateMapOf<String, AcRemoteProfile>()
     val demoEnvironments = mutableStateMapOf<String, EnvironmentProfile>()
     val acSchedules = mutableStateListOf<AcSchedule>()
     val doorAccessLogs = mutableStateListOf<DoorAccessLogEntry>()
@@ -296,6 +298,8 @@ class DemoStore {
         val profile = environments[id] ?: throw IllegalArgumentException("Ambiente desconhecido")
         require(!profile.isTestPoint) { "O ponto de testes não pode ser removido" }
         environments.remove(id)
+        learnedIrSignals.remove(id)
+        acRemotes.remove(id)
         acSchedules.removeAll { it.deviceId == id }
         liveReadings.removeAll { it.deviceId == id }
         readings.removeAll { it.deviceId == id }
@@ -484,8 +488,23 @@ class DemoStore {
             if (channels.isEmpty()) null else contact to channels
         }
 
+    internal fun learnIr(signal: IrSignal) {
+        require(liveMode) { "Aprendizado IR disponível somente no modo real" }
+        require(signal.replayProblem == null) { signal.replayProblem.orEmpty() }
+        require(signal.deviceId in learnedIrSignals || learnedIrSignals.size < 32) { "Limite de sinais gravados atingido" }
+        learnedIrSignals[signal.deviceId] = signal
+    }
+
+    internal fun saveAcRemote(deviceId: String, profile: AcRemoteProfile) {
+        require(liveMode && deviceId.matches(Regex("[A-Za-z0-9_-]{1,40}"))) { "Selecione um dispositivo real" }
+        require(deviceId in acRemotes || acRemotes.size < 32) { "Limite de controles atingido" }
+        acRemotes[deviceId] = profile.validated()
+    }
+
     internal fun savedJson(): String = JSONObject()
-        .put("version", 9).put("tick", tick)
+        .put("version", 10).put("tick", tick)
+        .put("learnedIrSignals", JSONArray(learnedIrSignals.values.sortedBy { it.deviceId }.map { it.json() }))
+        .put("acRemotes", JSONArray(acRemotes.toSortedMap().map { (id, profile) -> profile.json().put("deviceId", id) }))
         .put("activeViolations", JSONArray(activeViolations.sorted()))
         .put("readings", JSONArray(readings.map { JSONObject()
             .put("time", it.time).put("temperature", it.temperature)
@@ -535,7 +554,18 @@ class DemoStore {
     internal fun restoreJson(json: String) {
         val root = JSONObject(json)
         val version = root.getInt("version")
-        require(version in 1..9) { "Versão de estado desconhecida" }
+        require(version in 1..10) { "Versão de estado desconhecida" }
+        val savedIrSignals = if (version >= 10) root.getJSONArray("learnedIrSignals").objects().map {
+            IrSignal.fromJson(it).also { signal -> require(signal.replayProblem == null) }
+        }.also { signals ->
+            require(signals.size <= 32 && signals.map { it.deviceId }.distinct().size == signals.size)
+        } else emptyList()
+        val savedRemotes = if (version >= 10) root.getJSONArray("acRemotes").objects().map {
+            val id = it.getString("deviceId")
+            require(id.matches(Regex("[A-Za-z0-9_-]{1,40}")))
+            id to AcRemoteProfile.fromJson(it)
+        }.also { entries -> require(entries.size <= 32 && entries.map { it.first }.distinct().size == entries.size) }
+            else emptyList()
         val savedTick = root.getInt("tick").also { require(it >= 0) }
         fun optionalFloat(json: JSONObject, key: String): Float? = if (json.isNull(key)) null else
             json.getDouble(key).toFloat().also { require(it.isFinite()) }
@@ -638,6 +668,8 @@ class DemoStore {
         liveReadings.clear(); liveReadings.addAll(savedLive)
         lastSeen.clear(); lastSeen.putAll(savedSeen)
         environments.clear(); savedProfiles.forEach { environments[it.deviceId] = it }
+        learnedIrSignals.clear(); savedIrSignals.forEach { learnedIrSignals[it.deviceId] = it }
+        acRemotes.clear(); acRemotes.putAll(savedRemotes)
         acSchedules.clear(); acSchedules.addAll(savedSchedules)
         doorAccessLogs.clear(); doorAccessLogs.addAll(savedDoorAccessLogs)
         scheduleMigrationNotice = if (version < 8 && parsedSchedules != savedSchedules) {

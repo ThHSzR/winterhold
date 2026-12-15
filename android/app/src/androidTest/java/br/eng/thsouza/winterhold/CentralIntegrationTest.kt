@@ -153,6 +153,118 @@ class CentralIntegrationTest {
         socket.getOutputStream().flush()
     }
 
+    @Test fun protocolLearningAndSearchConfigureTheExistingControlsAndSchedules() {
+        val id = "ci-ir-learning"
+        instrumentation.runOnMainSync {
+            DemoCentral.store.liveMode = true
+            DemoCentral.store.acSchedules.clear()
+            DemoCentral.store.saveEnvironment(EnvironmentProfile(id, "Aprendizado IR"))
+            DemoCentral.store.selectEnvironment(id)
+            DemoCentral.testIrSignals.remove(id)
+            DemoCentral.store.acRemotes.remove(id)
+            DemoCentral.supportedAcProtocols.remove(id)
+        }
+        try {
+            connectMqtt("ci-ir-commands").use { subscriber ->
+                subscriber.getOutputStream().write(mqttPacket(0x82,
+                    byteArrayOf(0, 1) + mqttString("winterhold/$id/ir/enviar") + byteArrayOf(0)))
+                assertEquals(0x90, readMqttPacket(subscriber).first)
+                connectMqtt("ci-ir-original").use { publisher ->
+                    fun publish(suffix: String, json: JSONObject) = publishMqttTopic(publisher,
+                        "winterhold/$id/ir/$suffix", json.put("device_id", id).toString().toByteArray())
+                    fun action(type: String, extra: (JSONObject) -> Unit = {}): Int {
+                        val json = JSONObject().put("type", type).put("id", id)
+                        extra(json)
+                        return request("/api/v1/action", json.toString()).first
+                    }
+                    fun emitted(): JSONObject {
+                        val packet = readMqttPacket(subscriber)
+                        assertEquals(0x30, packet.first)
+                        val bytes = packet.second
+                        val size = ((bytes[0].toInt() and 255) shl 8) or (bytes[1].toInt() and 255)
+                        assertEquals("winterhold/$id/ir/enviar", String(bytes, 2, size))
+                        return JSONObject(String(bytes, 2 + size, bytes.size - 2 - size))
+                    }
+                    fun acknowledge(command: JSONObject) {
+                        publish("enviado", JSONObject().put("request_id", command.getString("request_id")).put("ok", true))
+                        awaitCondition { !DemoCentral.acRemotePending(id) }
+                    }
+
+                    publish("protocolos", JSONObject().put("reset", true)
+                        .put("protocols", org.json.JSONArray(listOf("COOLIX", "DAIKIN152", "GREE"))))
+                    awaitCondition { DemoCentral.supportedAcProtocols[id]?.size == 3 }
+                    assertEquals(200, action("beginIrLearning"))
+                    val captured = AcRemoteProfile("DAIKIN152", model = 1, power = true, temperature = 24)
+                    publish("recebido", JSONObject().put("protocol", "DAIKIN152").put("bits", 152)
+                        .put("repeat", false).put("state", "00112233445566778899AABBCCDDEEFF102030")
+                        .put("ac", captured.json()))
+                    awaitCondition { DemoCentral.store.acRemotes[id]?.protocol == "DAIKIN152" }
+                    assertEquals(captured, DemoCentral.store.acRemotes[id])
+                    assertFalse(DemoCentral.learningIr[id] == true)
+                    val fullSignal = DemoCentral.testIrSignals.getValue(id)
+                    publish("recebido", JSONObject().put("protocol", "DAIKIN152").put("bits", 0)
+                        .put("repeat", true).put("value", "0xFFFFFFFFFFFFFFFF"))
+                    Thread.sleep(100)
+                    assertEquals(fullSignal, DemoCentral.testIrSignals[id])
+
+                    // The normal temperature/power endpoints now synthesize commands for the learned protocol.
+                    assertEquals(200, action("setAcTemperature") { it.put("temperature", 21) })
+                    val temperature = emitted()
+                    assertEquals("ac", temperature.getString("kind"))
+                    assertEquals("DAIKIN152", temperature.getString("protocol"))
+                    assertEquals(21, temperature.getInt("temperature"))
+                    assertFalse(temperature.has("state"))
+                    acknowledge(temperature)
+                    assertEquals(200, action("setAcPower") { it.put("power", false) })
+                    val off = emitted()
+                    assertEquals("DAIKIN152", off.getString("protocol"))
+                    assertFalse(off.getBoolean("power"))
+                    acknowledge(off)
+
+                    // Schedules use that same configured path.
+                    instrumentation.runOnMainSync {
+                        DemoCentral.store.saveSchedule(AcSchedule("ci-learn-schedule", id, setOf(1), "12:00", "13:00"))
+                        DemoCentral.runAcSchedules(java.util.Calendar.getInstance().apply {
+                            set(2026, java.util.Calendar.DECEMBER, 14, 12, 30)
+                        })
+                    }
+                    val scheduled = emitted()
+                    assertEquals("DAIKIN152", scheduled.getString("protocol"))
+                    assertEquals(21, scheduled.getInt("temperature"))
+                    assertTrue(scheduled.getBoolean("power"))
+                    acknowledge(scheduled)
+
+                    // Search leaves the active configuration untouched until the user confirms a tested candidate.
+                    assertEquals(200, action("stepAcProtocol") { it.put("direction", 1) })
+                    assertEquals(200, action("stepAcProtocol") { it.put("direction", 1) })
+                    assertEquals("GREE", DemoCentral.acCandidateFor(id)?.protocol)
+                    assertEquals(400, action("confirmAcProtocol") { it.put("protocol", "GREE").put("model", 1) })
+                    assertEquals(200, action("testAcProtocol") { it.put("model", 2) })
+                    val test = emitted()
+                    assertEquals("GREE", test.getString("protocol"))
+                    assertEquals(2, test.getInt("model"))
+                    assertEquals("DAIKIN152", DemoCentral.store.acRemotes[id]?.protocol)
+                    acknowledge(test)
+                    assertEquals(200, action("confirmAcProtocol") { it.put("protocol", "GREE").put("model", 2) })
+                    assertEquals(200, action("setAcPower") { it.put("power", false) })
+                    val configured = emitted()
+                    assertEquals("GREE", configured.getString("protocol"))
+                    assertEquals(2, configured.getInt("model"))
+                    acknowledge(configured)
+                }
+            }
+        } finally {
+            instrumentation.runOnMainSync {
+                DemoCentral.testIrSignals.remove(id)
+                DemoCentral.supportedAcProtocols.remove(id)
+                DemoCentral.acCandidates.remove(id)
+                DemoCentral.testedAcCandidates.remove(id)
+                DemoCentral.learningIr.remove(id)
+                DemoCentral.learnedIrStatuses.remove(id)
+            }
+        }
+    }
+
     @Test fun scheduledAirUsesTemperatureOfScheduledRoom() {
         instrumentation.runOnMainSync {
             DemoCentral.store.liveMode = true

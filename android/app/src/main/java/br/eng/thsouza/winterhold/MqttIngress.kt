@@ -21,7 +21,9 @@ internal class MqttIngress(
     private val port: Int = 1883,
     private val onPresence: (String, Boolean, Long) -> Unit = { _, _, _ -> },
     private val onIrSignal: (IrSignal) -> Unit = {},
-    private val onRelayState: (String, String, Long) -> Unit = { _, _, _ -> }
+    private val onRelayState: (String, String, Long) -> Unit = { _, _, _ -> },
+    private val onAcProtocols: (String, List<String>, Boolean) -> Unit = { _, _, _ -> },
+    private val onIrResult: (String, String, Boolean, String) -> Unit = { _, _, _, _ -> }
 ) {
     private val slots = Semaphore(8)
     private val clients = ConcurrentHashMap<String, Client>()
@@ -182,7 +184,27 @@ internal class MqttIngress(
                     val code = if (json.has("state")) json.getString("state") else json.getString("value")
                     require(code.length <= 512) { "Código IR muito longo" }
                     onIrSignal(IrSignal(requireNotNull(deviceId), protocol, bits, code,
-                        json.optBoolean("repeat", false), System.currentTimeMillis()))
+                        json.optBoolean("repeat", false), System.currentTimeMillis(),
+                        isState = json.has("state"), overflow = json.optBoolean("overflow", false),
+                        acRemote = json.optJSONObject("ac")?.let { runCatching { AcRemoteProfile.fromJson(it) }.getOrNull() }))
+                }
+                "ir/protocolos" -> {
+                    val json = JSONObject(body.toString(Charsets.UTF_8))
+                    require(json.getString("device_id") == deviceId) { "ID de protocolos divergente" }
+                    val entries = json.getJSONArray("protocols")
+                    require(entries.length() in 1..8) { "Lista de protocolos inválida" }
+                    val protocols = (0 until entries.length()).map { entries.getString(it).also { name ->
+                        require(name.matches(Regex("[A-Z][A-Z0-9_]{0,39}")) && name != "UNKNOWN")
+                    } }
+                    onAcProtocols(requireNotNull(deviceId), protocols, json.getBoolean("reset"))
+                }
+                "ir/enviado" -> {
+                    val json = JSONObject(body.toString(Charsets.UTF_8))
+                    require(json.getString("device_id") == deviceId) { "ID de confirmação IR divergente" }
+                    val requestId = json.getString("request_id")
+                    require(requestId.matches(Regex("[A-Za-z0-9_-]{1,40}")))
+                    onIrResult(requireNotNull(deviceId), requestId, json.getBoolean("ok"),
+                        json.optString("error").take(200))
                 }
                 "rele/estado" -> {
                     val state = body.toString(Charsets.UTF_8)
@@ -311,12 +333,3 @@ internal class MqttIngress(
         fun rest() = bytes.copyOfRange(index, bytes.size)
     }
 }
-
-internal data class IrSignal(
-    val deviceId: String,
-    val protocol: String,
-    val bits: Int,
-    val code: String,
-    val repeat: Boolean,
-    val receivedAt: Long
-)
