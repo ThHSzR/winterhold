@@ -3,7 +3,8 @@
 constexpr char WIFI_SSID[] = "NOME_DA_REDE";
 constexpr char WIFI_PASSWORD[] = "SENHA_DA_REDE";
 
-constexpr char MQTT_HOST[] = "192.168.1.100";
+// Empty uses local discovery. A fixed hostname/IP can be supplied as a fallback.
+constexpr char MQTT_HOST[] = "";
 constexpr uint16_t MQTT_PORT = 1883;
 constexpr char MQTT_USER[] = "winterhold";
 constexpr char MQTT_PASSWORD[] = "CHAVE_COPIADA_DO_APK";

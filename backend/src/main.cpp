@@ -7,6 +7,8 @@
 #include <IRutils.h>
 #include <PubSubClient.h>
 #include <ESP8266WiFi.h>
+#include <ESP8266mDNS.h>
+#include <bearssl/bearssl_hash.h>
 #include <time.h>
 
 #include "config.h"
@@ -16,6 +18,7 @@ constexpr uint8_t TIPO_DHT = DHT22;
 constexpr unsigned long INTERVALO_RECONEXAO_WIFI_MS = 10000;
 constexpr unsigned long INTERVALO_RECONEXAO_MQTT_MS = 5000;
 constexpr uint16_t TAMANHO_BUFFER_MQTT = 1024;
+constexpr unsigned long INTERVALO_REINSCRICAO_MS = 30000;
 
 DHT sensorTemperaturaUmidade(DHT_PIN, TIPO_DHT);
 IRsend emissorIr(IR_EMITTER_PIN);
@@ -41,6 +44,13 @@ unsigned long ultimaPublicacao = 0;
 unsigned long ultimaLeituraDht = 0;
 unsigned long ultimaTentativaWifi = 0;
 unsigned long ultimaTentativaMqtt = 0;
+unsigned long ultimaInscricao = 0;
+unsigned long esperaMqtt = INTERVALO_RECONEXAO_MQTT_MS;
+bool mdnsAtivo = false;
+IPAddress ipWifi;
+IPAddress ipCentral;
+uint16_t portaCentral = MQTT_PORT;
+String servicoCentral;
 
 
 void publicarPresenca() {
@@ -343,22 +353,98 @@ void conectarWifi() {
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
 }
 
+String identificarCentral() {
+  constexpr char dominio[] = "winterhold-mqtt-v1:";
+  br_sha256_context contexto;
+  uint8_t digest[32];
+  br_sha256_init(&contexto);
+  br_sha256_update(&contexto, dominio, sizeof(dominio) - 1);
+  br_sha256_update(&contexto, MQTT_PASSWORD, strlen(MQTT_PASSWORD));
+  br_sha256_out(&contexto, digest);
+  String nome = "wh-";
+  for (uint8_t i = 0; i < 6; ++i) {
+    char par[3];
+    snprintf(par, sizeof(par), "%02x", digest[i]);
+    nome += par;
+  }
+  return nome;
+}
+
+void atualizarRede() {
+  const IPAddress atual = WiFi.status() == WL_CONNECTED ? WiFi.localIP() : IPAddress();
+  if (atual != ipWifi) {
+    clienteMqtt.disconnect();
+    if (mdnsAtivo) MDNS.close();
+    mdnsAtivo = false;
+    ipWifi = atual;
+    ipCentral = IPAddress();
+    esperaMqtt = INTERVALO_RECONEXAO_MQTT_MS;
+    ultimaTentativaMqtt = millis() - esperaMqtt;
+  }
+  if (atual == IPAddress()) return;
+  if (!mdnsAtivo) {
+    String hostname = String("winterhold-") + DEVICE_ID;
+    hostname.replace('_', '-');
+    mdnsAtivo = MDNS.begin(hostname);
+  }
+  if (mdnsAtivo) MDNS.update();
+}
+
+bool localizarCentral() {
+  if (!mdnsAtivo) return false;
+  const uint32_t quantidade = MDNS.queryService(servicoCentral.c_str(), "tcp", 1200);
+  for (uint32_t i = 0; i < quantidade; ++i) {
+    const IPAddress endereco = MDNS.IP(i);
+    const uint16_t porta = MDNS.port(i);
+    if (endereco == IPAddress() || endereco[0] == 127 || endereco[0] >= 224 || porta == 0) continue;
+    ipCentral = endereco;
+    portaCentral = porta;
+    Serial.printf("Central descoberta por mDNS: %s:%u\n", endereco.toString().c_str(), porta);
+    return true;
+  }
+  return false;
+}
+
+bool inscreverComandos() {
+  // SUBSCRIBE must precede telemetry. Retry on every new clean MQTT session,
+  // and periodically repair subscriptions without replaying actuator commands.
+  if (!clienteMqtt.subscribe(topicoReleSet) || !clienteMqtt.subscribe(topicoIrEnviar)) {
+    Serial.println("Falha ao inscrever comandos; reconectando MQTT");
+    clienteMqtt.disconnect();
+    return false;
+  }
+  ultimaInscricao = millis();
+  clienteMqtt.loop();
+  Serial.printf("Inscricoes MQTT solicitadas: %s e %s\n", topicoReleSet, topicoIrEnviar);
+  return clienteMqtt.connected();
+}
+
 void conectarMqtt() {
   if (WiFi.status() != WL_CONNECTED || clienteMqtt.connected() ||
-      millis() - ultimaTentativaMqtt < INTERVALO_RECONEXAO_MQTT_MS) {
+      millis() - ultimaTentativaMqtt < esperaMqtt) {
     return;
   }
-  ultimaTentativaMqtt = millis();
+  if (ipCentral == IPAddress() && !localizarCentral() && MQTT_HOST[0] == '\0') {
+    ultimaTentativaMqtt = millis();
+    esperaMqtt = min(esperaMqtt * 2, 30000UL);
+    Serial.println("Central ainda nao descoberta; nova tentativa automatica");
+    return;
+  }
+  if (ipCentral != IPAddress()) clienteMqtt.setServer(ipCentral, portaCentral);
+  else clienteMqtt.setServer(MQTT_HOST, MQTT_PORT);
   const bool conectado = MQTT_USER[0] == '\0'
                              ? clienteMqtt.connect(DEVICE_ID)
                              : clienteMqtt.connect(DEVICE_ID, MQTT_USER, MQTT_PASSWORD);
+  ultimaTentativaMqtt = millis();
   if (!conectado) {
     Serial.printf("Falha MQTT, estado: %d\n", clienteMqtt.state());
+    ipCentral = IPAddress(); // Resolve again; a stale DHCP address must not pin retries.
+    esperaMqtt = min(esperaMqtt * 2, 30000UL);
     return;
   }
+  esperaMqtt = INTERVALO_RECONEXAO_MQTT_MS;
+  if (!inscreverComandos()) return;
   Serial.println("Conectado ao broker MQTT local");
-  clienteMqtt.subscribe(topicoReleSet);
-  clienteMqtt.subscribe(topicoIrEnviar);
   publicarProtocolosAr();
   publicarRele();
   presencaPublicada = false;
@@ -376,7 +462,11 @@ void setup() {
   receptorIr.enableIRIn();
 
   WiFi.mode(WIFI_STA);
-  clienteMqtt.setServer(MQTT_HOST, MQTT_PORT);
+  WiFi.persistent(false);
+  WiFi.setAutoReconnect(true);
+  servicoCentral = identificarCentral();
+  clienteMqtt.setKeepAlive(20);
+  clienteMqtt.setSocketTimeout(3);
   clienteMqtt.setBufferSize(TAMANHO_BUFFER_MQTT);
   clienteMqtt.setCallback(receberComandoMqtt);
   snprintf(topicoLeituras, sizeof(topicoLeituras), "%s/%s/leituras", MQTT_TOPIC_PREFIX, DEVICE_ID);
@@ -398,8 +488,12 @@ void setup() {
 
 void loop() {
   conectarWifi();
+  atualizarRede();
   conectarMqtt();
   clienteMqtt.loop();
+  if (clienteMqtt.connected() && millis() - ultimaInscricao >= INTERVALO_REINSCRICAO_MS) {
+    inscreverComandos();
+  }
   tratarRecepcaoIr();
 
   const int presencaAtual = digitalRead(PIR_PIN);

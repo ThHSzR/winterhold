@@ -789,12 +789,12 @@ object DemoCentral {
         prepare(context)
         EmbeddedBridge.ensureStarted()
         if (server != null) {
-            if (mqtt == null) startMqtt()
+            if (mqtt == null) startMqtt(context) else mqttDiscovery?.refresh()
             return
         }
         try {
             server = DemoHttpServer(context.applicationContext, store).also { it.start() }
-            startMqtt()
+            startMqtt(context)
             active = true
             status = "Central ativa · web na porta $PORT"
             refreshUrls()
@@ -805,7 +805,11 @@ object DemoCentral {
         }
     }
 
-    private fun startMqtt() {
+    private var mqttDiscovery: MqttDiscovery? = null
+
+    fun mqttSubscriptions(): Map<String, List<String>> = mqtt?.subscriptions().orEmpty()
+
+    private fun startMqtt(context: Context) {
         try {
             mqtt = MqttIngress(mqttSecret, { reading ->
                 main.post { runCatching { store.ingest(reading); delivery?.dispatch(store, store.events); save() } }
@@ -826,6 +830,8 @@ object DemoCentral {
             }, onIrResult = { deviceId, requestId, ok, error ->
                 main.post { recordIrResult(deviceId, requestId, ok, error) }
             }).also { it.start() }
+            mqttDiscovery?.stop()
+            mqttDiscovery = MqttDiscovery(context.applicationContext, mqttSecret).also { it.start() }
             mqttStatus = "Recebendo MQTT local (telemetria e comandos) na porta 1883"
         } catch (error: Exception) {
             mqttStatus = "MQTT indisponível: ${error.message}"
@@ -838,6 +844,8 @@ object DemoCentral {
         save()
         server?.stop()
         server = null
+        mqttDiscovery?.stop()
+        mqttDiscovery = null
         mqtt?.stop()
         mqtt = null
         supportedAcProtocols.clear()
@@ -1142,6 +1150,7 @@ internal class DemoHttpServer(
             }
                 ?: JSONObject.NULL)
             .put("mqttAvailable", DemoCentral.mqttStatus.startsWith("Recebendo"))
+            .put("mqttSubscriptions", if (role == "admin") JSONObject(DemoCentral.mqttSubscriptions()) else JSONObject())
             .put("doorStatus", if (DemoCentral.can(role, "door")) DemoCentral.doorStatus else "")
             .put("scheduleStatus", if (DemoCentral.can(role, "schedule")) DemoCentral.scheduleStatus else "")
             .put("settings", DeliverySettings(context).let { settings -> JSONObject()

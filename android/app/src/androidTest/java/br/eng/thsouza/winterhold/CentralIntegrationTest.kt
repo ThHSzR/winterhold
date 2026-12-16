@@ -123,10 +123,10 @@ class CentralIntegrationTest {
         return byteArrayOf(header.toByte()) + remaining + body
     }
 
-    private fun connectMqtt(clientId: String): Socket {
-        val socket = Socket("127.0.0.1", 1883).apply { soTimeout = 2_000 }
+    private fun connectMqtt(clientId: String, port: Int = 1883, secret: String = DemoCentral.mqttSecret): Socket {
+        val socket = Socket("127.0.0.1", port).apply { soTimeout = 2_000 }
         val body = mqttString("MQTT") + byteArrayOf(4, 0xC2.toByte(), 0, 30) +
-            mqttString(clientId) + mqttString("winterhold") + mqttString(DemoCentral.mqttSecret)
+            mqttString(clientId) + mqttString("winterhold") + mqttString(secret)
         socket.getOutputStream().write(mqttPacket(0x10, body))
         val response = ByteArray(4)
         java.io.DataInputStream(socket.getInputStream()).readFully(response)
@@ -151,6 +151,38 @@ class CentralIntegrationTest {
     private fun publishMqttTopic(socket: Socket, topic: String, payload: ByteArray) {
         socket.getOutputStream().write(mqttPacket(0x30, mqttString(topic) + payload))
         socket.getOutputStream().flush()
+    }
+
+    @Test fun mqttReconnectRequiresResubscriptionAndOldSocketCannotRemoveTheNewSession() {
+        // A separate broker and fake ESP: no physical relay or real recipients.
+        val broker = MqttIngress("isolated-mqtt-key", {}, port = 1886)
+        broker.start()
+        val topic = "winterhold/isolated-esp/rele/set"
+        fun subscribe(socket: Socket, packetId: Int) {
+            socket.getOutputStream().write(mqttPacket(0x82,
+                byteArrayOf(0, packetId.toByte()) + mqttString(topic) + byteArrayOf(0)))
+            assertEquals(0x90, readMqttPacket(socket).first)
+        }
+        try {
+            connectMqtt("isolated-esp", 1886, "isolated-mqtt-key").use { old ->
+                subscribe(old, 1)
+                assertEquals(listOf(topic), broker.subscriptions()["isolated-esp"])
+                assertEquals(1, broker.publish(topic, "HIGH".toByteArray()))
+                assertEquals(0x30, readMqttPacket(old).first)
+                connectMqtt("isolated-esp", 1886, "isolated-mqtt-key").use { fresh ->
+                    awaitCondition { broker.subscriptions()["isolated-esp"] == emptyList<String>() }
+                    assertEquals(0, broker.publish(topic, "LOW".toByteArray()))
+                    subscribe(fresh, 2)
+                    old.close()
+                    assertEquals(1, broker.publish(topic, "LOW".toByteArray()))
+                    assertEquals(0x30, readMqttPacket(fresh).first)
+                    assertEquals(listOf(topic), broker.subscriptions()["isolated-esp"])
+                }
+            }
+            awaitCondition { broker.subscriptions().isEmpty() }
+        } finally {
+            broker.stop()
+        }
     }
 
     @Test fun protocolLearningAndSearchConfigureTheExistingControlsAndSchedules() {

@@ -89,6 +89,9 @@ internal class MqttIngress(
         return delivered
     }
 
+    fun subscriptions(): Map<String, List<String>> = clients.values
+        .filterNot { it.socket.isClosed }.associate { it.id to it.subscriptions.sorted() }
+
     private fun serve(socket: Socket): Client? {
         socket.soTimeout = 45_000
         val input = DataInputStream(socket.getInputStream())
@@ -231,7 +234,9 @@ internal class MqttIngress(
             if (qos != 0 || !validFilter(filter)) {
                 granted.add(0x80.toByte())
             } else {
-                client.subscriptions.add(filter)
+                if (client.subscriptions.add(filter)) {
+                    Log.i("WinterholdMQTT", "Inscrição confirmada: ${client.id} em $filter")
+                }
                 granted.add(0x00)
             }
         }

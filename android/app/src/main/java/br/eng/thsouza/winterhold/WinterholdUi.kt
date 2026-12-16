@@ -1408,7 +1408,7 @@ private fun SettingsScreen(store: DemoStore, modifier: Modifier) {
         item { PanelCard { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             SectionTitle("ESP32 / MQTT")
             Text(DemoCentral.mqttStatus, color = Ice)
-            Text("MQTT_HOST = IP deste celular · porta 1883 · usuário winterhold", color = Muted, fontSize = 12.sp)
+            Text("ESP com descoberta automática encontra esta central pelo Wi-Fi. IP manual é opcional · porta 1883 · usuário winterhold", color = Muted, fontSize = 12.sp)
             SelectionContainer { Text(DemoCentral.mqttSecret, color = Amber, fontSize = 12.sp) }
             TextButton(onClick = { (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
                 .setPrimaryClip(ClipData.newPlainText("Chave MQTT", DemoCentral.mqttSecret)) }) { Text("Copiar chave MQTT") }
