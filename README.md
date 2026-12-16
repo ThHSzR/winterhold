@@ -6,7 +6,9 @@ O Winterhold monitora temperatura e umidade por sala e opera portas e aparelhos 
 
 Documentação da versão Android **0.9.2**, código **12**. A branch `main` reúne a versão integrada. O APK direto é atualizado pelo workflow Android após a compilação e os testes; a identificação do último binário publicado fica em [dist/README.md](dist/README.md).
 
-[Manual técnico em PDF](docs/Documentacao_Oficial_Winterhold.pdf) · [Versão editável em Word](docs/Documentacao_Oficial_Winterhold.docx)
+[Manual técnico em PDF · Rev. B](docs/Documentacao_Oficial_Winterhold.pdf) · [Word da edição anterior](docs/Documentacao_Oficial_Winterhold.docx)
+
+[Pranchas EL–01 a EL–05](docs/Pranchas.pdf) · [Tabela de furos](docs/Ligacoes.csv) · [Simulador lógico offline](docs/Simulador.html) (baixe e abra no navegador)
 
 [Esquema elétrico A3](docs/Esquema_Winterhold.pdf) · [Imagem em alta resolução](docs/Esquema_Winterhold.png)
 

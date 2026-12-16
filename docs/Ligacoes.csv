@@ -1,0 +1,21 @@
+﻿Grupo;Rede;a;b;c;d;e
+01;GND;Fonte −;U1 G;U2.4;U3 GND;02a
+02;GND;01e;Q1.2 S;Q2.2 S;R3.b;03a
+03;GND;02e;LED2 K;C1.b;C2.b;04a
+04;GND;03e;C4.b;C3 −;R5.b;U4.2
+05;3V3;U1 3V3;U2.1;R1.a;U4.3;06a
+06;3V3;05e;C2.a;C1.a;;
+07;5V;Fonte +;U3 VCC;R6.a;K1 COM;08a
+08;5V;07e;D1 K;C3 +;C4.a;K1 A1
+09;D1 TX;U1 D1;R2.a;;;
+10;Gate IR;R2.b;Q1.1 G;R3.a;;
+11;Ânodo IR;R6.b;LED1 A;;;
+12;Dreno IR;LED1 K;Q1.3 D;;;
+13;D2 DATA;U1 D2;U2.2;R1.b;;
+14;D5 RX;U1 D5;U4.1;;;
+15;D6 PIR;U1 D6;U3 OUT;;;
+16;D7 REL;U1 D7;R4.a;;;
+17;Gate K1;R4.b;Q2.1 G;R5.a;;
+18;Bobina;Q2.3 D;K1 A2;D1 A;;
+19;Contato;K1 NA;R7.a;;;
+20;Luz;R7.b;LED2 A;;;
