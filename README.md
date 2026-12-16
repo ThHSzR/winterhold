@@ -4,9 +4,15 @@
 
 O Winterhold monitora temperatura e umidade por sala e opera portas e aparelhos de ar-condicionado. Uma placa ESP8266/NodeMCU v2 coleta os sinais e recebe comandos por MQTT. O aplicativo Android reúne o receptor MQTT, a persistência, as regras de operação, os alertas e o servidor web. O navegador acessa o mesmo estado da central.
 
-Documentação da versão Android **0.9.1**, código **11**. A branch `main` reúne a versão integrada. O APK direto é atualizado pelo workflow Android após a compilação e os testes; a identificação do último binário publicado fica em [dist/README.md](dist/README.md).
+Documentação da versão Android **0.9.2**, código **12**. A branch `main` reúne a versão integrada. O APK direto é atualizado pelo workflow Android após a compilação e os testes; a identificação do último binário publicado fica em [dist/README.md](dist/README.md).
 
 [Manual técnico em PDF](docs/Documentacao_Oficial_Winterhold.pdf) · [Versão editável em Word](docs/Documentacao_Oficial_Winterhold.docx)
+
+[Esquema elétrico A3](docs/Esquema_Winterhold.pdf) · [Imagem em alta resolução](docs/Esquema_Winterhold.png)
+
+Para a primeira montagem, siga as páginas 2–10 do manual. Use USB para a placa, fonte externa de 5 V para periféricos e GND comum. Confira a tensão da bobina antes de ligar. A carga de prova é um LED de baixa tensão.
+
+![Esquema de bancada](docs/Esquema_Winterhold.png)
 
 ## Sumário
 
@@ -83,7 +89,7 @@ Em `backend/include/config.h`, preencha os parâmetros abaixo antes de compilar.
 | Parâmetro | Como preencher |
 | --- | --- |
 | WIFI_SSID e WIFI_PASSWORD | Rede acessível à placa e com rota para a central. |
-| MQTT_HOST | IP do Android, sem https://, porta ou caminho. |
+| MQTT_HOST | Vazio para descoberta automática por mDNS. Host ou IP opcional como alternativa. |
 | MQTT_PORT e MQTT_USER | 1883 e winterhold. Não use a conta de acesso ao painel. |
 | MQTT_PASSWORD | Chave MQTT exibida pelo aplicativo. Mantenha a cópia local fora dos commits. |
 | DEVICE_ID | Identificador estável, por exemplo sala-01. Use o mesmo valor no cadastro e nos tópicos. |
@@ -263,7 +269,7 @@ A tela Testes, exclusiva de admin, exibe sensores, presença com horário, IR re
 | 8787 | Prévia web independente no computador. |
 | 465 | SMTP de saída para o provedor. |
 
-Reserve um IP para o Android no DHCP ou atualize `MQTT_HOST` quando o endereço mudar. O APK não configura roteadores, VPN ou domínio. HTTP da LAN é rejeitado para a API; use HTTPS e confira o certificado local. MQTT precisa de uma rede protegida.
+Se usar endereço fixo, reserve um IP para o Android no DHCP ou atualize `MQTT_HOST` quando o endereço mudar. O APK não configura roteadores, VPN ou domínio. HTTP da LAN é rejeitado para a API; use HTTPS e confira o certificado local. MQTT precisa de uma rede protegida.
 
 | Tópico | Direção | Conteúdo |
 | --- | --- | --- |
@@ -395,7 +401,7 @@ Em emulador descartável, execute `bash android/test-local-central.sh`. Esse rot
 
 ### Firmware
 
-Com PlatformIO, edite `backend/include/config.h` localmente com Wi-Fi, IP do Android, chave MQTT e ID único. Não publique as credenciais. Depois:
+Com PlatformIO, edite `backend/include/config.h` localmente com Wi-Fi, host opcional, chave MQTT e ID único. Não publique as credenciais. Depois:
 
 ```sh
 pio run -d backend
